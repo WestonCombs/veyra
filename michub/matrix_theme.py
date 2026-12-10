@@ -5,6 +5,9 @@ BG='#050b08';PANEL='#0b1c12';TEXT='#e1f8e8';MUTED='#8aaa96';GREEN='#68ff8c';EDGE
 
 def apply(app):
  s=app.style
+ # Let the event reach the page's scroll handler without the combobox
+ # class changing its selection first.
+ app.root.unbind_class('TCombobox','<MouseWheel>')
  app.root.option_add('*TCombobox*Listbox.background',PANEL)
  app.root.option_add('*TCombobox*Listbox.foreground',TEXT)
  app.root.option_add('*TCombobox*Listbox.selectBackground','#245b38')

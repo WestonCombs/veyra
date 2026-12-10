@@ -53,3 +53,16 @@ def refresh_icon(size=24):
         a=math.radians(end);x,y=56+34*math.cos(a),56+34*math.sin(a);tx,ty=-math.sin(a),math.cos(a)
         d.polygon([(x+tx*4,y+ty*4),(x-tx*13+math.cos(a)*10,y-ty*13+math.sin(a)*10),(x-tx*13-math.cos(a)*10,y-ty*13-math.sin(a)*10)],fill=color)
     return im.resize((size,size),Image.Resampling.LANCZOS)
+
+
+def eye_icon(hidden=False,size=24):
+    image=Image.new('RGBA',(96,96),(0,0,0,0))
+    draw=ImageDraw.Draw(image)
+    color='#a9e9b9'
+    draw.line([(9,48),(24,32),(39,25),(57,25),(72,32),(87,48),
+               (72,64),(57,71),(39,71),(24,64),(9,48)],fill=color,width=6,joint='curve')
+    draw.ellipse((38,38,58,58),outline=color,width=6)
+    if hidden:
+        draw.line((17,17,79,79),fill='#0b1c12',width=13)
+        draw.line((17,17,79,79),fill=color,width=6)
+    return image.resize((size,size),Image.Resampling.LANCZOS)

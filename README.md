@@ -38,6 +38,14 @@ Room codes use UDP discovery on the same LAN (48789). Audio transport uses TCP 8
 
 The executable is generated in `dist/Veyra.exe`. Closing its window leaves it in the tray; Quit releases capture and exits.
 
+To build with offline English captions, extract `vosk-model-small-en-us-0.15` from the [Vosk model catalog](https://alphacephei.com/vosk/models) into `work/caption-model/`, then run:
+
+```powershell
+.\Build Veyra.cmd --captions
+```
+
+This builds `dist/Veyra.exe` with the recognizer and model. In a room, right-click one or more microphone cards and choose **Enable speech to text**. Captions transcribe the selected microphones while they are routed to the call output. **Listen to device** is a separate local monitoring option.
+
 ## Tests
 
 ```powershell
@@ -55,3 +63,9 @@ The current suite covers audio selection, continuity, native capture routing, mu
 - `assets/`: application icon.
 - `tests/`: automated checks.
 - `static/`, `run.py`, `tray_sender.py`: earlier browser hub and standalone sender retained as project history; use desktop_app.py for the current application.
+
+## Clickable invites
+
+Run the current Windows executable once on each guest PC so it registers the per-user `veyra://` link handler. Open the host's HTTP setup invite in a browser and click **Open Veyra**. Accept the browser's external-app prompt. The app receives the room details and shows microphone confirmation; it does not automatically unmute. If already running, the invite is forwarded to the existing app over an authenticated loopback channel.
+
+Both host and guest must use the current version for the browser invite page and handler. Certificates remain required. LAN discovery tolerates Windows UDP connection-reset notifications. If discovery is blocked, the host can run Allow Local Network.ps1 in an elevated PowerShell on a trusted Private network to allow local TCP transport and UDP discovery.

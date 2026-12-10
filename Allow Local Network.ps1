@@ -5,4 +5,7 @@ $taskRuleName = 'CancelGroupMics-LocalHub'
 if (-not (Get-NetFirewallRule -Name $taskRuleName -ErrorAction SilentlyContinue)) {
     New-NetFirewallRule -Name $taskRuleName -DisplayName 'Cancel Group Mics - local devices' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8787,8788 -Profile Private -RemoteAddress LocalSubnet
 }
-Write-Host 'Local hub access enabled on Private networks, TCP 8787 and 8788.'
+if (-not (Get-NetFirewallRule -Name 'Veyra-Discovery' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -Name 'Veyra-Discovery' -DisplayName 'Veyra - local room discovery' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 48789 -Profile Private -RemoteAddress LocalSubnet
+}
+Write-Host 'Veyra local access enabled on Private networks: TCP 8787/8788 and UDP 48789.'

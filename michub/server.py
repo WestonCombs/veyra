@@ -113,7 +113,7 @@ class Hub:
                         if "muted" in data:
                             if type(data["muted"]) is not bool:
                                 raise ValueError("Invalid mute setting.")
-                            d.muted = data["muted"]
+                            self.mixer.set_mute(d.id, data["muted"])
                         if "gain_db" in data:
                             gain = float(data["gain_db"])
                             if not math.isfinite(gain) or not -18 <= gain <= 18:
@@ -162,9 +162,17 @@ class Hub:
             if not secrets.compare_digest(str(hello.get("code", "")), self.code):
                 raise ValueError("That room code doesn't match. Check the host screen.")
             name = str(hello.get("name", "Microphone")).strip()[:40] or "Microphone"
-            device_id = secrets.token_hex(8)
-            self.mixer.add(device_id, name)
+            from .machine_identity import machine_identity
+            machine = hello.get("machine")
+            if not isinstance(machine, str) or len(machine) != 64 or any(c not in "0123456789abcdef" for c in machine):
+                machine = None
+            local_peer = getattr(self, "native_host", False) and request.remote in {"127.0.0.1", "::1", *self.addresses}
+            candidate = secrets.token_hex(8)
+            self.mixer.add(candidate, name, machine=machine_identity(self.code) if local_peer else machine,
+                           peer=("local" if local_peer else request.remote) if getattr(self, "native_host", False) else None)
+            device_id = candidate
             self.sockets[device_id] = ws
+            self.mixer.set_mute(device_id, bool(hello.get("muted")), personal=True)
             await ws.send_json({"type": "welcome", "id": device_id})
             last_status = 0
             async for msg in ws:
@@ -174,22 +182,32 @@ class Hub:
                         await ws.send_json({"type": "pong", "client": data.get("client"), "server": time.perf_counter()*1000})
                     elif data.get("type") == "rename":
                         with self.mixer.lock:self.mixer.devices[device_id].name=str(data.get("name", "Microphone")).strip()[:40] or "Microphone"
+                    elif data.get("type") == "media":
+                        def selected(kind):
+                            ids = data.get(kind, [])
+                            return [i for i in ids[:4] if isinstance(i, str) and i in self.mixer.devices] if isinstance(ids, list) else []
+                        self.mixer.media.subscribe(device_id, selected("listen"), selected("captions"))
                     elif data.get("type") == "mute":
                         with self.mixer.lock:
-                            self.mixer.devices[device_id].muted = bool(data.get("muted"))
+                            self.mixer.set_mute(device_id, bool(data.get("muted")), personal=True)
                 elif msg.type == WSMsgType.BINARY:
                     if len(msg.data) != 8 + BLOCK*2:
                         raise ValueError("Invalid audio frame.")
                     timestamp = struct.unpack_from("<d", msg.data)[0]
                     samples = np.frombuffer(msg.data, dtype="<i2", offset=8).astype(np.float32) / 32768
                     with self.mixer.lock:
-                        self.mixer.devices[device_id].push(timestamp, samples, time.perf_counter()*1000)
+                        mic = self.mixer.devices[device_id]
+                        mic.push(timestamp, samples, time.perf_counter()*1000)
+                        if not mic.muted and not self.mixer.master_muted:
+                            self.mixer.media.publish(b'L', device_id, samples)
                 elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
                     break
+                for packet in self.mixer.media.drain(device_id):
+                    await ws.send_bytes(packet)
                 if time.monotonic() - last_status > 0.1:
                     d = self.mixer.devices[device_id]
-                    await ws.send_json({"type": "status", "active": self.mixer.active == device_id and not self.mixer.master_muted and d.level_db > self.mixer.gate_db,
-                        "muted": d.muted, "master_muted": self.mixer.master_muted,
+                    await ws.send_json({"type": "status", "active": self.mixer.output_source == device_id and not d.muted and not self.mixer.master_muted,
+                        "muted": d.muted, "host_muted": d.host_muted, "self_muted": d.self_muted, "id": device_id, "master_muted": self.mixer.master_muted,
                         "output_running": self.output.snapshot()["running"], "level_db": d.level_db, "devices": self.mixer.snapshot()["devices"]})
                     last_status = time.monotonic()
         except (ValueError, TypeError, AttributeError, asyncio.TimeoutError) as exc:
@@ -199,6 +217,7 @@ class Hub:
         finally:
             if device_id:
                 self.sockets.pop(device_id, None)
+                self.mixer.media.remove(device_id)
                 self.mixer.remove(device_id)
         return ws
 

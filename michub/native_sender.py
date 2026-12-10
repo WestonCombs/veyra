@@ -10,6 +10,8 @@ import time
 from urllib.parse import urlsplit, urlunsplit
 import aiohttp
 import numpy as np
+from .machine_identity import machine_identity
+from .certificate_info import certificate_problem,certificate_connection_hint
 
 
 def socket_url(address):
@@ -46,6 +48,7 @@ class NativeSender:
         self.stopping = threading.Event()
         self.muted = False
         self.name = None
+        self.media_selection = ((), ())
         self.offset = 0
         self.last_audio = 0
         self.retry_delay = 8
@@ -57,7 +60,10 @@ class NativeSender:
         url = socket_url(address)
         if len(code) != 6 or not code.isdigit():
             raise ValueError('Enter the six-digit room code from the host dashboard.')
-        tls = ssl.create_default_context(cafile=ca_file or None) if url.startswith('wss:') else None
+        if url.startswith('wss:'):
+            problem=certificate_problem(ca_file)
+            if problem:raise ValueError(problem)
+        tls = ssl.create_default_context(cafile=ca_file) if url.startswith('wss:') else None
         self.stopping.clear()
         self.thread = threading.Thread(target=self._thread, args=(url, code, name, device, tls), daemon=True)
         self.thread.start()
@@ -96,7 +102,7 @@ class NativeSender:
                 self.notify('status', str(exc))
                 return  # Wrong code/full room/host removal must not retry forever.
             except (ssl.SSLError, aiohttp.ClientConnectorCertificateError) as exc:
-                self.notify('status', 'Certificate not trusted. Select the correct hub CA file. ' + str(exc))
+                self.notify('status', certificate_connection_hint(exc))
                 return
             except Exception as exc:
                 self.notify('status', f'Connection interrupted: {exc}. Retrying in 8 seconds…')
@@ -106,7 +112,7 @@ class NativeSender:
     async def connection(self, url, code, name, device, tls):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=None, sock_connect=8)) as session:
             async with session.ws_connect(url, ssl=tls if tls is not None else True, heartbeat=10, max_msg_size=8192) as ws:
-                await ws.send_json({'code': code, 'name': name[:40] or 'Windows mic'})
+                await ws.send_json({'code': code, 'name': name[:40] or 'Windows mic', 'muted': self.muted, 'machine': machine_identity(code)})
                 hello = await ws.receive_json(timeout=10)
                 if hello.get('type') != 'welcome':
                     raise PairingError(hello.get('message', 'Pairing failed.'))
@@ -145,6 +151,8 @@ class NativeSender:
                 self.notify('status', 'Connected · listening')
                 async def receive():
                     async for msg in ws:
+                        if msg.type == aiohttp.WSMsgType.BINARY and len(msg.data) == 1929:
+                            self.notify('room_audio', msg.data)
                         if msg.type == aiohttp.WSMsgType.TEXT:
                             data = msg.json()
                             if data.get('type') == 'error':
@@ -162,12 +170,18 @@ class NativeSender:
                 async def send():
                     last_ping = 0
                     last_mute = None
+                    last_selection = None
                     last_name = name
                     while True:
                         stamp, samples = await asyncio.wait_for(queue.get(), timeout=3)
                         self.last_audio = time.monotonic()
                         if self.name is not None and self.name != last_name:
                             await ws.send_json({'type':'rename','name':self.name});last_name=self.name
+                        selection = self.media_selection
+                        if selection != last_selection:
+                            if any(selection) or last_selection is not None:
+                                await ws.send_json({'type':'media','listen':selection[0],'captions':selection[1]})
+                            last_selection = selection
                         if self.muted != last_mute:
                             await ws.send_json({'type':'mute', 'muted':self.muted})
                             last_mute = self.muted
