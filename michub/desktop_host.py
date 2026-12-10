@@ -16,7 +16,7 @@ class DesktopHost:
   except Exception as e:self.error=str(e)
   finally:self.hub=None
  async def serve(self):
-  self.loop=asyncio.get_running_loop();h=Hub();self.hub=h
+  self.loop=asyncio.get_running_loop();h=Hub();h.native_host=True;self.hub=h
   import os
   folder=Path(os.environ.get('LOCALAPPDATA','.'))/'CancelGroupMics'/'hub'
   h.fingerprint=prepare(folder,h.addresses)
@@ -24,7 +24,8 @@ class DesktopHost:
   # Native host exposes audio transport only; no browser pages or capture UI.
   app = web.Application()
   async def notice(request):
-   return web.Response(text='Open Cancel Group Mics and paste your invite into the Guest dashboard.')
+   from .invites import invite_page
+   return web.Response(text=invite_page(h.https_port),content_type='text/html',headers={'Cache-Control':'no-store','Referrer-Policy':'no-referrer'})
   async def certificate(request):
    return web.FileResponse(folder/'ca.crt')
   app.router.add_get('/',notice)

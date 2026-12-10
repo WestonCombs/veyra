@@ -35,7 +35,9 @@ class GlowTheme:
    hover=b is self.hover and str(b.cget('state'))!='disabled'
    fill=shade((15,39,24),(25,67,37),p) if hover else shade((10,29,18),(16,43,26),p) if always else PANEL
    edge=shade((37,89,51),(62,143,78),p) if hover else shade((20,51,31),(30,77,43),p) if always else EDGE
-   b.configure(bg=fill,activebackground=fill,fg=TEXT if hover else GREEN,activeforeground=TEXT,highlightbackground=edge,highlightcolor=edge)
+   if getattr(b,'danger',False):
+    fill=shade((92,22,37),(150,37,54),p) if hover else '#481923';edge='#dd596e' if hover else '#903348'
+   b.configure(bg=fill,activebackground=fill,fg=TEXT if hover else '#ffadb8' if getattr(b,'danger',False) else GREEN,activeforeground=TEXT,highlightbackground=edge,highlightcolor=edge)
   for w,name in list(self.styles.items()):
    if not w.winfo_exists():del self.styles[w];continue
    focused=w is self.focus

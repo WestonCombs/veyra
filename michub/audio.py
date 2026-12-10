@@ -24,10 +24,23 @@ class Device:
     id: str
     name: str
     local: bool = False
+    machine: str | None = None
+    peer: str | None = None
     gain_db: float = 0.0
-    muted: bool = False
+    host_muted: bool = False
+    self_muted: bool = False
+
+    @property
+    def muted(self):
+        return self.host_muted or self.self_muted
+
+    @muted.setter
+    def muted(self, value):
+        self.host_muted = value
+
     level_db: float = -90.0
     score_db: float = -90.0
+    meter_db: float = -90.0
     last_received: float = 0.0
     late_packets: int = 0
     packets: deque = field(default_factory=lambda: deque(maxlen=150))
@@ -49,6 +62,8 @@ class Device:
             return
         self.packets.append((start, samples))
         self.last_end = start + len(samples)
+        elapsed = max(0, now_ms - self.last_received)
+        self.meter_db = max(db(samples), self.meter_db - elapsed * .045)
         self.last_received = now_ms
 
     def read(self, start, frames=BLOCK):
@@ -67,6 +82,8 @@ class Device:
 class Mixer:
     def __init__(self):
         self.lock = threading.RLock()
+        from .room_media import RoomMedia
+        self.media = RoomMedia()
         self.devices = {}
         self.active = None
         self.master_muted = False
@@ -79,22 +96,46 @@ class Mixer:
         self.challenge_since = 0.0
         self.last_voice = 0.0
         self.output_db = -90.0
+        self.output_source = None
         self.switches = 0
         self.last_sample = 0.0
         self.fade_remaining = 0
         self.was_silent = True
 
-    def add(self, device_id, name):
+    def add(self, device_id, name, *, machine=None, peer=None, local=False):
         with self.lock:
+            for existing in self.devices.values():
+                same_machine = machine is not None and existing.machine == machine
+                legacy_overlap = (peer is not None and peer == existing.peer
+                                  and (machine is None or existing.machine is None))
+                if same_machine or legacy_overlap or (local and existing.local):
+                    raise ValueError("This computer already has a microphone in the room.")
             if len(self.devices) >= MAX_DEVICES:
                 raise ValueError("This room already has four microphones. Disconnect one first.")
-            self.devices[device_id] = Device(device_id, name)
+            self.devices[device_id] = Device(device_id, name, local=local, machine=machine, peer=peer)
 
     def remove(self, device_id):
         with self.lock:
             self.devices.pop(device_id, None)
             if self.pinned == device_id:
                 self.pinned = None
+
+    def set_mute(self, device_id, muted, *, personal=False):
+        with self.lock:
+            device = self.devices[device_id]
+            was_muted = device.muted
+            if personal:
+                device.self_muted = muted
+            else:
+                device.host_muted = muted
+            if was_muted != device.muted:
+                device.score_db = -90
+                device.voice_until = 0
+                device.packets.clear()
+                device.last_end = 0
+                if self.active == device_id:
+                    self.active = None
+                self.challenger = None
 
     def direct_mode(self):
         return len(self.devices)==1 and next(iter(self.devices.values())).local and self.pinned in (None,next(iter(self.devices)))
@@ -159,14 +200,15 @@ class Mixer:
             self.last_sample = float(output[-1])
             self.was_silent = silent or self.master_muted
             self.output_db = db(output)
+            self.output_source = self.active if self.output_db > -90 and not self.master_muted and self.active in blocks else None
             return output
 
     def snapshot(self):
         with self.lock:
             return {
                 "devices": [{"id": d.id, "name": d.name, "gain_db": d.gain_db,
-                             "muted": d.muted, "level_db": round(d.level_db, 1),
-                             "active": d.id == self.active and not self.master_muted and d.level_db > self.gate_db,
+                             "muted": d.muted, "host_muted": d.host_muted, "self_muted": d.self_muted, "level_db": round(d.level_db, 1), "meter_db": round(d.meter_db, 1),
+                             "active": d.id == self.output_source and not d.muted and not self.master_muted,
                              "stale": time.perf_counter()*1000 - d.last_received > 1000,
                              "late_packets": d.late_packets} for d in self.devices.values()],
                 "active": self.active, "master_muted": self.master_muted,
@@ -189,6 +231,7 @@ class AudioOutput:
         self.error = None
         self.underruns = 0
         self.channels = 1
+        self.level_db = -90.0
 
     @staticmethod
     def devices():
@@ -228,6 +271,7 @@ class AudioOutput:
             self.stream.stop()
             self.stream.close()
         self.stream, self.device = None, None
+        self.level_db = -90.0
         with self.lock:
             self.queue.clear()
             self.pending = np.empty(0, dtype=np.float32)
@@ -259,6 +303,7 @@ class AudioOutput:
                 outdata[offset:offset+n] = self.pending[:n, None]
                 self.pending = self.pending[n:]
                 offset += n
+        self.level_db = db(outdata[:, 0])
 
     def snapshot(self):
         running = self.stream is not None and self.stream.active
@@ -281,7 +326,10 @@ class Engine:
                     # Sole local capture writes directly to the output queue.
                     # Remote-only and multi-mic rooms retain aligned selection.
                     if not self.mixer.direct_mode():
-                        self.output.feed(self.mixer.render(deadline * 1000))
+                        block = self.mixer.render(deadline * 1000)
+                        self.output.feed(block)
+                        if self.output.stream is not None:
+                            self.mixer.media.publish(b'T', self.mixer.output_source, block)
             except Exception as exc:
                 self.error = str(exc)
             deadline += BLOCK / RATE

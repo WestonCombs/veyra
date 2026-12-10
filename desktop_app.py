@@ -6,14 +6,16 @@ from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 import sounddevice as sd
 import pystray
-from michub.branding import icon_image,mic_icon,copy_icon,exit_icon,plus_icon,refresh_icon
+from michub.branding import icon_image,mic_icon,copy_icon,exit_icon,plus_icon,refresh_icon,eye_icon
 from PIL import ImageTk
 from michub.native_sender import NativeSender
 from michub.desktop_host import DesktopHost
 from michub.local_sender import LocalSender
+from michub.room_tools import RoomTools
 from michub.glow_theme import GlowTheme
 from michub.mic_visuals import microphone_colors
-from michub.certificate_info import certificate_info
+from michub.certificate_info import certificate_info,certificate_problem
+from michub.invites import LaunchBridge,parse_invite,register_protocol
 
 from michub.matrix_theme import BG,PANEL,TEXT,MUTED,GREEN,ScrollPage,apply as apply_theme,animate_navigation
 class App:
@@ -25,6 +27,7 @@ class App:
   self.events=queue.Queue();self.worker=NativeSender(lambda k,v:self.events.put((k,v)));self.host=DesktopHost();self.running=False;self.quitting=False;self.local_workers=[];self.local_enabled=False;self.join_generation=0;self.room_devices=[];self.pending_join=None;self.connected_target=None;self.switch_target=None;self.join_prompted=False;self.session_connected=False;self.reported_muted=True
   self.role=tk.StringVar(value='Host' if self.cfg.get('host_default') else 'Guest');self.status=tk.StringVar(value='Ready when you are.');self.invite=tk.StringVar();self.name=tk.StringVar(value=self.cfg.get('name',socket.gethostname()));self.mic=tk.StringVar(value=self.cfg.get('mic',''));self.ca=tk.StringVar(value=self.cfg.get('ca',''));self.output=tk.StringVar(value=self.cfg.get('output',''));self.animation=tk.BooleanVar(value=self.cfg.get('animation',True));self.startup=tk.BooleanVar(value=self.cfg.get('startup',False));self.host_default=tk.BooleanVar(value=self.cfg.get('host_default',False));self.close_tray=tk.BooleanVar(value=self.cfg.get('close_tray',True));self.muted=tk.BooleanVar(value=False)
   self.root.veyra_animation=self.animation
+  self.level_borders=tk.BooleanVar(value=self.cfg.get('level_borders',True))
   self.style=ttk.Style();self.style.theme_use('clam')
   for item in ['TFrame','TLabel','TCheckbutton','TNotebook','TNotebook.Tab']:
    self.style.configure(item,background=BG,foreground=TEXT,font=('Segoe UI',11))
@@ -41,6 +44,16 @@ class App:
   self.label(top,'  /  ONE ROOM. ONE VOICE.',10,MUTED).pack(side='left',padx=14)
   self.rolebox=ttk.Combobox(top,textvariable=self.role,values=['Guest','Host'],state='readonly',width=9);self.profile_selection=tk.BooleanVar(value=self.cfg.get('profile_selection',False));
   if self.profile_selection.get():self.rolebox.pack(side='right')
+  self.code_visible=False;self.dashboard_code=None
+  self.code_panel=tk.Frame(top,bg=BG)
+  self.code_text=self.label(self.code_panel,'',17,GREEN);self.code_text.configure(width=8);self.code_text.pack(side='left')
+  self.eye_images=[ImageTk.PhotoImage(eye_icon(True)),ImageTk.PhotoImage(eye_icon(False))]
+  self.eye_button=self.button(self.code_panel,'',self.toggle_code_visibility)
+  self.eye_button.configure(image=self.eye_images[0],padx=6,pady=5);self.eye_button.pack(side='left',padx=4)
+  self.code_copy_image=ImageTk.PhotoImage(copy_icon())
+  self.code_copy=self.button(self.code_panel,'',self.copy_room_code)
+  self.code_copy.configure(image=self.code_copy_image,padx=6,pady=5);self.code_copy.pack(side='left')
+  self.attach_tooltip(self.eye_button,'Show or hide room code');self.attach_tooltip(self.code_copy,'Copy room code')
   self.rolebox.bind('<<ComboboxSelected>>',lambda e:self.change_role())
   self.tabs=ttk.Notebook(outer);self.tabs.pack(fill='both',expand=True,pady=22)
   self.dash=ttk.Frame(self.tabs,padding=24);self.settings_page=ScrollPage(self.tabs);self.settings=self.settings_page.body;self.tabs.add(self.dash,text='  Dashboard  ');self.tabs.add(self.settings_page,text='  Settings  ')
@@ -58,15 +71,24 @@ class App:
   self.cards=tk.Frame(self.host_panel,bg=BG);self.cards.pack(fill='x',pady=12);self.card_widgets=[]
   for i in range(4):
    f=tk.Frame(self.cards,bg=PANEL,padx=12,pady=12,width=400,height=132,highlightthickness=2,highlightbackground=PANEL,highlightcolor=PANEL);f.grid(row=i//2,column=i%2,sticky='nsew',padx=4,pady=4);f.pack_propagate(False);self.cards.columnconfigure(i%2,weight=1,uniform='mic_columns');self.cards.rowconfigure(i//2,weight=1,uniform='mic_rows')
-   l=self.label(f,f'Microphone {i+1} · Idle',11);l.configure(bg=PANEL);l.place(x=0,y=0,relwidth=.78);bar=ttk.Progressbar(f,maximum=100);bar.place(x=0,y=44,relwidth=.78,height=5)
+   l=self.label(f,f'Microphone {i+1} · Idle',11);l.configure(bg=PANEL);l.place(x=0,y=0,relwidth=.72);bar=tk.Canvas(f,bg='#040d08',bd=0,highlightthickness=0);bar.place(x=0,y=44,relwidth=.72,height=8)
+   bar.fill=bar.create_rectangle(0,0,0,8,fill='#68ff8c',width=0)
    b=self.button(f,'+',lambda index=i:self.slot_action(index));b.configure(padx=0,pady=0,width=2,height=1);b.hovered=False;b.own_glow=True;b.bind('<Enter>',lambda e,b=b:setattr(b,'hovered',True));b.bind('<Leave>',lambda e,b=b:self.leave_slot_hover(b));b.place(relx=1,x=-3,rely=.5,anchor='e',width=60,height=60);self.card_widgets.append((l,bar,b))
+   b.personal=self.button(f,'',lambda index=i:self.mute_personal(index))
+   b.host_caption=self.label(f,'Host',9,MUTED)
+   b.personal_caption=self.label(f,'Self',9,MUTED)
+   for widget in (f,l,bar,b,b.personal,b.host_caption,b.personal_caption):
+    widget.bind('<Button-3>',lambda event,index=i:self.room_tools.menu(event,index))
+
   self.mic_panel=tk.Frame(self.dash,bg=BG);self.mic_panel.pack(fill='x');self.label(self.mic_panel,'YOUR MICROPHONE',10,MUTED).pack(anchor='w',pady=(18,4));self.combo=ttk.Combobox(self.mic_panel,textvariable=self.mic,state='readonly');self.combo.pack(fill='x');self.combo.bind('<<ComboboxSelected>>',lambda e:self.change_microphone())
   self.big=tk.Button(self.dash,text='START',command=self.toggle,bg=GREEN,fg=BG,font=('Segoe UI',20,'bold'),relief='flat',height=2,cursor='hand2');self.big.pack(fill='x',pady=(22,12))
   ttk.Label(self.dash,textvariable=self.status,wraplength=820,width=90).pack(anchor='w',fill='x')
+  self.meter_caption=self.label(self.dash,'',10,MUTED);self.meter_caption.pack(anchor='w',pady=(6,0))
   self.meter=ttk.Progressbar(self.dash,maximum=100);self.meter.pack(fill='x',pady=12)
   self.room_actions=tk.Frame(self.dash,bg=BG,height=54);self.room_actions.pack(fill='x',pady=4);self.room_actions.pack_propagate(False)
   self.mute_button=self.button(self.room_actions,'',self.toggle_mute);self.mute_button.own_glow=True;self.mute_button.configure(image=self.mic_images[0],padx=7,pady=5);self.mute_button.pack(anchor='w')
   self.mute_button.pack_forget();self.exit_image=ImageTk.PhotoImage(exit_icon());self.leave_button=self.button(self.room_actions,'  Leave room',self.leave_room);self.leave_button.configure(image=self.exit_image,compound='left')
+  self.room_tools=RoomTools(self);self.card_devices=[];self.guest_id=None
   self.build_settings();self.refresh_devices();self.change_role();apply_theme(self);self.glows=GlowTheme(self)
   self.tray=pystray.Icon('CancelGroupMics',icon_image(), 'Veyra',pystray.Menu(pystray.MenuItem('Open dashboard',lambda:self.events.put(('show',None)),default=True),pystray.MenuItem('Mute / unmute',lambda:self.events.put(('mute',None))),pystray.MenuItem('Quit',lambda:self.events.put(('quit',None)))))
   self.tray.run_detached();self.root.protocol('WM_DELETE_WINDOW',self.close);self.root.after(100,self.tick)
@@ -78,7 +100,7 @@ class App:
   return button
  def build_settings(self):
   self.label(self.settings,'SYSTEM PREFERENCES',10,GREEN).pack(anchor='w');self.label(self.settings,'Your setup. Your rules.',28).pack(anchor='w',pady=(8,5));self.label(self.settings,'Set it once. Stay in the conversation.',11,MUTED).pack(anchor='w',pady=(0,20))
-  for title,var in [('Neon breathing animations',self.animation),('Keep running in the tray when I close the window',self.close_tray),('Open when I sign in to Windows',self.startup),('Present Profile Selection (Host / Guest)',self.profile_selection),('Open the host dashboard by default',self.host_default)]:ttk.Checkbutton(self.settings,text=title,variable=var,command=self.save).pack(fill='x',anchor='w',pady=6)
+  for title,var in [('Neon breathing animations',self.animation),('Keep running in the tray when I close the window',self.close_tray),('Open when I sign in to Windows',self.startup),('Present Profile Selection (Host / Guest)',self.profile_selection),('Open the host dashboard by default',self.host_default),('Show microphone level borders',self.level_borders)]:ttk.Checkbutton(self.settings,text=title,variable=var,command=self.save).pack(fill='x',anchor='w',pady=6)
   self.label(self.settings,'Your microphone name').pack(anchor='w',pady=(16,5));ttk.Entry(self.settings,textvariable=self.name).pack(fill='x')
   self.name.trace_add('write',lambda *args:self.settings_changed())
   self.advanced_button=self.button(self.settings,'+  Advanced audio & connection',self.advanced_toggle);self.advanced_button.pack(fill='x',pady=(18,8))
@@ -92,6 +114,7 @@ class App:
   certificate_row=tk.Frame(self.advanced,bg=BG);certificate_row.pack(fill='x',pady=7)
   self.certificate_button=self.button(certificate_row,'Choose a certificate to use',self.certificate_action);self.certificate_button.pack(side='left')
   self.export_button=self.button(certificate_row,'Export certificate',self.export_ca);self.export_button.pack(side='left',padx=(10,0))
+  self.delete_certificate_button=self.button(certificate_row,'Delete certificate',self.delete_certificate);self.delete_certificate_button.danger=True;self.delete_certificate_button.configure(bg='#481923',fg='#ffadb8',activebackground='#8d2638',highlightbackground='#903348')
   self.label(self.advanced,'Guests select the host’s public certificate once. Windows installation is not needed.',10,MUTED).pack(anchor='w',pady=5)
   self.label(self.advanced,'Wi-Fi buffer · increase if audio breaks up').pack(anchor='w');self.delay=tk.DoubleVar(value=self.cfg.get('delay_ms',180));ttk.Scale(self.advanced,from_=80,to=1000,variable=self.delay,command=lambda v:self.set_delay()).pack(fill='x')
   self.label(self.advanced,'Discord microphone: CABLE Output. Use headphones for playback.',10,MUTED).pack(anchor='w',pady=8)
@@ -129,21 +152,25 @@ class App:
   if self.host.hub:self.host.hub.mixer.delay_ms=int(self.delay.get())
   self.settings_changed()
  def current_certificate(self):
-  if self.role.get()=='Host':return Path(os.environ.get('LOCALAPPDATA','.'))/'CancelGroupMics'/'hub'/'ca.crt'
-  return Path(self.ca.get()) if self.ca.get() else Path(sys.executable if getattr(sys,'frozen',False) else __file__).parent/'ca.crt'
+  return Path(self.ca.get()) if self.ca.get() else None
  def refresh_certificate(self):
   try:certificate_info(self.current_certificate());valid=True
   except Exception:valid=False
   if hasattr(self,'certificate_button'):self.certificate_button.configure(text='View certificate' if valid else 'Choose a certificate to use')
+  if hasattr(self,'delete_certificate_button'):
+   if self.ca.get():self.delete_certificate_button.pack(side='left',padx=(10,0))
+   else:self.delete_certificate_button.pack_forget()
   return valid
+ def delete_certificate(self):
+  self.ca.set('');self.save();self.refresh_certificate();self.status.set('Certificate selection removed. The file was not deleted.')
  def certificate_action(self):
   if not self.refresh_certificate():self.choose_ca();return
-  info=certificate_info(self.current_certificate());page=Dialog(self.root,'Certificate',700,420)
+  info=certificate_info(self.current_certificate());page=Dialog(self.root,'Certificate',700,500)
   frame=tk.Frame(page,bg=BG,padx=24,pady=24);frame.pack(fill='both',expand=True)
   self.label(frame,'Host connection certificate',22).pack(anchor='w',pady=(0,12))
-  text=f"Issued to: {info['subject']}\nIssuer: {info['issuer']}\nExpires: {info['expires']}\n\nSHA-256 fingerprint\n{info['fingerprint']}"
+  text=f"Issued to: {info['subject']}\nIssuer: {info['issuer']}\nExpires: {info['expires']}\nFile location: {self.current_certificate()}\n\nSHA-256 fingerprint\n{info['fingerprint']}"
   tk.Label(frame,text=text,bg=BG,fg=TEXT,font=('Segoe UI',11),wraplength=620,justify='left').pack(anchor='w')
-  if self.role.get()=='Guest':self.button(frame,'Use a different certificate',lambda:(page.destroy(),self.choose_ca())).pack(anchor='w',pady=15)
+  self.button(frame,'Use a different certificate',lambda:(page.destroy(),self.choose_ca())).pack(anchor='w',pady=15)
  def export_ca(self):
   source=Path(os.environ.get('LOCALAPPDATA','.'))/'CancelGroupMics'/'hub'/'ca.crt'
   if not source.exists():self.messages.showinfo('Certificate','Start the host once to create its certificate.');return
@@ -168,7 +195,7 @@ class App:
     else:
      try:winreg.DeleteValue(key,'CancelGroupMics')
      except FileNotFoundError:pass
-   self.cfg=dict(output=self.output.get(),delay_ms=int(self.delay.get()),profile_selection=self.profile_selection.get(),startup=self.startup.get(),host_default=self.host_default.get(),close_tray=self.close_tray.get(),animation=self.animation.get(),name=self.name.get(),ca=self.ca.get(),mic=self.mic.get())
+   self.cfg=dict(level_borders=self.level_borders.get(),output=self.output.get(),delay_ms=int(self.delay.get()),profile_selection=self.profile_selection.get(),startup=self.startup.get(),host_default=self.host_default.get(),close_tray=self.close_tray.get(),animation=self.animation.get(),name=self.name.get(),ca=self.ca.get(),mic=self.mic.get())
    self.path.parent.mkdir(parents=True,exist_ok=True);self.path.write_text(json.dumps(self.cfg));self.rolebox.pack_forget()
    if self.profile_selection.get():self.rolebox.pack(side='right')
    self.status.set('Settings applied automatically.')
@@ -185,7 +212,7 @@ class App:
  def change_role(self):
   if self.running:self.role.set('Host' if self.host.hub else 'Guest');self.status.set('Stop before switching roles.');return
   self.refresh_certificate()
-  ishost=self.role.get()=='Host';
+  ishost=self.role.get()=='Host';self.meter_caption.configure(text='CALL OUTPUT' if ishost else 'YOUR MICROPHONE');
   self.mic_panel.pack_forget()
   if self.running and not ishost or ishost and self.local_enabled:self.mic_panel.pack(fill='x',before=self.big)
   self.mute_button.pack_forget()
@@ -197,6 +224,7 @@ class App:
   if self.role.get()=='Guest' and not self.running and not self.invite.get().strip():return
   if self.running:
    if self.role.get()=='Host' and not self.confirm_host_stop():return
+   self.room_tools.reset()
    self.join_generation+=1;self.worker.stop()
    for worker in self.local_workers:worker.stop()
    self.host.stop();self.running=False;self.status.set('Stopping…');return
@@ -204,6 +232,8 @@ class App:
    if self.role.get()=='Host':
     self.slot_action(0)
    else:
+    problem=certificate_problem(self.ca.get())
+    if problem:self.show_certificate_help(problem);return
     self.running=True;self.join_generation+=1
     generation=self.join_generation;value=self.invite.get().strip();mode=0 if value.isdigit() and len(value)==6 else 1;self.status.set('Finding host…')
     def resolve():
@@ -212,9 +242,7 @@ class App:
        from michub.discovery import discover
        address=discover(value);code=value
       else:
-       u=urlsplit(value);q=parse_qs(u.fragment);code=q.get('code',[''])[0]
-       if not u.hostname or len(code)!=6 or not code.isdigit():raise ValueError('Paste a complete invite link with a six-digit code.')
-       address=f"https://{u.hostname}:{int(q.get('tls',['8788'])[0])}"
+       _,address,code=parse_invite(value)
       self.events.put(('resolved',(generation,address,code)))
      except Exception as e:self.events.put(('join_error',(generation,str(e))))
     threading.Thread(target=resolve,daemon=True).start()
@@ -225,6 +253,25 @@ class App:
   if not devices:return True
   names='\n'.join('• '+d['name'] for d in devices)
   return self.messages.askyesno('Stop this room?',f'Are you sure you want to stop?\n\nThis will disconnect all microphones in the room:\n{names}\n\nThey will need to reconnect after the room starts again.',parent=self.root,height=480)
+ def update_room_code(self):
+  hub=self.host.hub
+  code=hub.code if hub and self.running and self.role.get()=='Host' else None
+  if code!=self.dashboard_code:
+   self.code_visible=False
+   self.dashboard_code=code
+  if code:
+   if not self.code_panel.winfo_manager():self.code_panel.pack(side='right',padx=12)
+   self.code_text.configure(text=code if self.code_visible else '••••••')
+   self.eye_button.configure(image=self.eye_images[int(self.code_visible)])
+  elif self.code_panel.winfo_manager():self.code_panel.pack_forget()
+ def toggle_code_visibility(self):
+  self.code_visible=not self.code_visible
+  self.update_room_code()
+ def copy_room_code(self):
+  if self.dashboard_code:
+   self.root.clipboard_clear()
+   self.root.clipboard_append(self.dashboard_code)
+   self.status.set('Room code copied.')
  def finish_host(self):
   h=self.host.hub
   if not self.running:return
@@ -248,7 +295,17 @@ class App:
   if h:
    with h.mixer.lock:
     ds=list(h.mixer.devices.values())
-    if index<len(ds):ds[index].muted=not ds[index].muted
+    if index<len(ds):h.mixer.set_mute(ds[index].id,not ds[index].host_muted)
+ def mute_personal(self,index):
+  if index>=len(self.card_devices):return
+  device_id=self.card_devices[index]['id']
+  if self.role.get()=='Guest' and device_id==self.guest_id:
+   self.toggle_mute()
+  elif self.host.hub and any(worker.id==device_id for worker in self.local_workers):
+   mixer=self.host.hub.mixer
+   with mixer.lock:
+    device=mixer.devices.get(device_id)
+    if device:mixer.set_mute(device_id,not device.self_muted,personal=True)
  def update_placeholder(self):
   if not self.invite.get() and self.root.focus_get()!=self.invite_entry:self.placeholder.place(x=12,rely=.5,anchor='w')
   else:self.placeholder.place_forget()
@@ -258,6 +315,7 @@ class App:
   self.big.configure(state='disabled' if disabled else 'normal')
   if disabled:self.big.configure(bg='#14271b',disabledforeground='#6d8876',highlightbackground='#213e2a')
  def leave_room(self):
+  self.room_tools.reset()
   self.join_generation+=1;self.switch_target=None;self.worker.stop();self.running=False;self.session_connected=False;self.join_prompted=False;self.room_devices=[];self.mute_button.pack_forget();self.leave_button.pack_forget();self.mic_panel.pack_forget();self.host_panel.pack_forget();self.status.set('You left the room.')
  def welcome_room(self):
   if not self.session_connected or self.join_prompted:return
@@ -269,20 +327,33 @@ class App:
    self.worker.muted=not unmute;self.mute_button.configure(image=self.mic_images[int(self.worker.muted)])
  def confirm_microphone(self,address,code):
   self.status.set('Host found. Choose your microphone to finish connecting.')
-  page=Dialog(self.root);page.title('Choose your microphone');page.configure(bg=BG);page.geometry('650x280')
+  page=Dialog(self.root);page.title('Choose your microphone');page.configure(bg=BG);page.geometry('650x400')
   frame=tk.Frame(page,bg=BG,padx=24,pady=24);frame.pack(fill='both',expand=True)
+  actions=tk.Frame(frame,bg=BG);actions.pack(side='bottom',fill='x',pady=(12,0))
   self.label(frame,'Choose your microphone',24).pack(anchor='w',pady=12)
   selection=tk.StringVar(value=self.mic.get());ttk.Combobox(frame,textvariable=selection,values=list(self.inputs),state='readonly').pack(fill='x',pady=12)
   def cancel():self.running=False;self.status.set('Connection cancelled.');page.destroy()
   def confirm():
    self.mic.set(selection.get());self.remember_mic();page.destroy();self.start_guest(address,code)
-  self.button(frame,'Confirm & connect',confirm).pack(side='left',pady=12);self.button(frame,'Cancel',cancel).pack(side='right');page.protocol('WM_DELETE_WINDOW',cancel)
+  self.button(actions,'Enter room',confirm).pack(side='left');self.button(actions,'Cancel',cancel).pack(side='right');page.protocol('WM_DELETE_WINDOW',cancel)
+ def show_certificate_help(self,problem):
+  self.running=False;self.status.set(problem);self.tabs.select(self.settings_page)
+  if not self.advanced.winfo_manager():self.advanced_toggle()
+  self.messages.showerror('Check host certificate',problem)
  def start_guest(self,address,code):
   try:
-   self.connected_target=(address,code);self.worker.muted=True;self.join_prompted=False;self.session_connected=False;self.reported_muted=True;self.mute_button.pack_forget();self.leave_button.pack_forget();self.status.set('Connecting to host…');self.worker.start(address,code,self.name.get(),self.inputs[self.mic.get()],self.ca.get() or str(Path(sys.executable if getattr(sys,'frozen',False) else __file__).parent/'ca.crt'));self.running=True
+   problem=certificate_problem(self.ca.get())
+   if problem:self.show_certificate_help(problem);return
+   self.connected_target=(address,code);self.worker.muted=True;self.join_prompted=False;self.session_connected=False;self.reported_muted=True;self.mute_button.pack_forget();self.leave_button.pack_forget();self.status.set('Connecting to host…');self.worker.start(address,code,self.name.get(),self.inputs[self.mic.get()],self.ca.get());self.running=True
   except Exception as e:self.running=False;self.status.set(str(e))
  def change_microphone(self):
   self.remember_mic()
+  if self.role.get()=='Host' and self.running:
+   if self.mic.get() not in self.inputs:return
+   worker=next((w for w in reversed(self.local_workers) if w.thread and w.thread.is_alive() and not w.done.is_set()),None)
+   if worker:
+    worker.select_device(self.inputs[self.mic.get()])
+    self.status.set('Changing microphone…')
   if self.role.get()=='Guest' and self.running and self.connected_target:
    self.switch_target=self.connected_target;self.worker.stop();self.status.set('Changing microphone…')
  def remember_mic(self):
@@ -299,6 +370,9 @@ class App:
   frame=tk.Frame(page,bg=BG,padx=25,pady=25);frame.pack(fill='both',expand=True)
   self.label(frame,'Add a microphone',24).pack(anchor='w',pady=12)
   def local():
+   if any(w.thread and w.thread.is_alive() for w in self.local_workers):
+    self.messages.showinfo('Microphone already connected','This computer already has a microphone in the room. Use Your Microphone to switch devices.')
+    return
    for widget in frame.winfo_children():widget.destroy()
    self.label(frame,'Microphone from this machine',22).pack(anchor='w',pady=12)
    selection=tk.StringVar(value=self.mic.get());ttk.Combobox(frame,textvariable=selection,values=list(self.inputs),state='readonly').pack(fill='x',pady=14)
@@ -332,38 +406,65 @@ class App:
   if self.close_tray.get():self.root.withdraw()
   else:self.quit()
  def quit(self):
+  self.room_tools.reset()
   if getattr(self,'settings_job',None):self.save()
   self.quitting=True;self.worker.stop()
   for worker in self.local_workers:worker.stop()
   self.host.stop();self.root.withdraw()
  def leave_slot_hover(self,button):
   button.hovered=False;button.configure(bg=getattr(button,'slot_background',PANEL),activebackground='#245534',highlightbackground='#214c32')
- def render_cards(self):
+ def render_cards(self,phase=.5):
   h=self.host.hub
   ishost=self.role.get()=='Host'
   ds=h.mixer.snapshot()['devices'] if h else ([] if ishost else self.room_devices)
+  self.card_devices=ds
   for i,(label,bar,button) in enumerate(self.card_widgets):
+   visible_controls=set()
+   level=0
    if i<len(ds):
     d=ds[i]
-    border,fill=microphone_colors(d['level_db'],d['active'],d['muted'],d.get('stale',False));label.master.configure(bg=fill,highlightbackground=border,highlightcolor=border);label.configure(bg=fill);button.slot_background=fill
-    if not button.hovered:button.configure(bg=fill,activebackground=fill)
+    reading=d.get('meter_db',d['level_db'])
+    stale=d.get('stale',False)
+    border,fill=microphone_colors(reading,d['active'],d['muted'],stale)
+    red=f'#{int(100+phase*85):02x}{int(20+phase*18):02x}{int(32+phase*18):02x}'
+    border=red if d['muted'] else border if self.level_borders.get() else PANEL
+    label.master.configure(bg=fill,highlightbackground=border,highlightcolor=border)
+    label.configure(bg=fill);button.slot_background=fill
     label.configure(text=d['name']+(' · ON AIR' if d['active'] else ' · muted' if d['muted'] else ' · standby'),fg=GREEN if d['active'] else TEXT)
-    bar['value']=max(0,(d['level_db']+65)/65*100)
-    button.configure(text='',image=self.mic_images[int(d['muted'])],width=42,height=38,padx=7,pady=5)
-    if ishost:button.place(relx=1,x=-3,rely=.5,anchor='e',width=60,height=60)
+    level=max(0,min(1,(reading+65)/55)) if not stale else 0
+    show_controls=ishost or d['id']==self.guest_id
+    if show_controls:
+     local=ishost and any(w.id==d['id'] for w in self.local_workers)
+     for control,caption,state,enabled,x in (
+       (button,button.host_caption,d.get('host_muted',False),ishost,-3),
+       (button.personal,button.personal_caption,d.get('self_muted',False),not ishost or local,-52)):
+      if control is button.personal and ishost and not local and not state:
+       continue
+      visible_controls.update((control,caption))
+      color=red if state else PANEL
+      control.configure(text='',image=self.mic_images[int(state)],state='normal' if enabled else 'disabled',bg=color,activebackground=color,highlightbackground=color,highlightcolor=color,padx=0,pady=0)
+      if not control.place_info() or control.place_info().get('rely')!='0.42':
+       control.place(relx=1,x=x,rely=.42,anchor='e',width=40,height=40)
+      caption.configure(bg=PANEL)
+      if not caption.place_info():caption.place(relx=1,x=x-20,rely=.72,anchor='center')
     else:button.place_forget()
+
    else:
     button.slot_background=PANEL;label.master.configure(bg=PANEL);label.configure(bg=PANEL)
     if not button.hovered:button.configure(bg=PANEL)
-    label.configure(text=f'Microphone {i+1} · Idle',fg=MUTED);bar['value']=0
-    button.configure(text='',image=self.plus_image,width=28,height=28,padx=0,pady=0,anchor='center',compound='none')
+    label.configure(text=f'Microphone {i+1} · Idle',fg=MUTED)
+    button.configure(state='normal',text='',image=self.plus_image,width=28,height=28,padx=0,pady=0,anchor='center',compound='none')
     if ishost and i==len(ds):button.place(relx=1,x=-3,rely=.5,anchor='e',width=60,height=60)
     else:button.place_forget()
+   for control in (button.personal,button.host_caption,button.personal_caption):
+    if control not in visible_controls and control.place_info():control.place_forget()
+   bar.coords(bar.fill,0,0,round(bar.winfo_width()*level),8)
  def tick(self):
   try:
    while True:
     k,v=self.events.get_nowait()
-    if k=='show':self.root.deiconify();self.root.lift()
+    if k=='invite':self.accept_invite(v)
+    elif k=='show':self.root.deiconify();self.root.lift()
     elif k=='quit':self.quit()
     elif k=='mute':self.toggle_mute()
     elif k=='resolved':
@@ -374,6 +475,7 @@ class App:
       except Exception as e:self.running=False;self.status.set(str(e))
     elif k=='join_error':
      if v[0]==self.join_generation:self.running=False;self.status.set(v[1])
+    elif k=='room_audio':self.room_tools.packet(v)
     elif k=='local_status':self.status.set(v)
     elif k=='status':
      self.status.set(v)
@@ -382,33 +484,33 @@ class App:
      if self.role.get()=='Guest':
       if self.switch_target:
        address,code=self.switch_target;self.switch_target=None;self.start_guest(address,code)
-      else:self.running=False;self.session_connected=False;self.mute_button.pack_forget();self.leave_button.pack_forget();self.mic_panel.pack_forget();self.host_panel.pack_forget()
+      else:self.running=False;self.session_connected=False;self.room_tools.reset();self.mute_button.pack_forget();self.leave_button.pack_forget();self.mic_panel.pack_forget();self.host_panel.pack_forget()
     elif k=='meter':
-     self.session_connected=True;self.reported_muted=bool(v.get('muted'));self.mute_button.pack(anchor='w');self.leave_button.pack(anchor='e');self.room_devices=v.get('devices',[]);
+     self.session_connected=True;self.guest_id=v.get('id');self.reported_muted=bool(v.get('muted'));self.leave_button.pack(anchor='e');self.room_devices=v.get('devices',[]);
      if not self.join_prompted:self.root.after(1,self.welcome_room)
      self.host_panel.pack(fill='x',after=self.guest);self.mic_panel.pack(fill='x',before=self.big)
      self.mute_button.configure(image=self.mic_images[int(bool(v.get('muted') or self.worker.muted))]);self.meter['value']=max(0,(v['level_db']+65)/65*100)
      self.status.set('Muted' if v.get('muted') else 'On air' if v.get('active') and v.get('output_running') else 'Connected · standing by')
   except queue.Empty:pass
-  self.render_cards()
   phase=(math.sin(__import__('time').monotonic()*.55)+1)/2 if self.animation.get() else .5
+  self.render_cards(phase)
+  if self.role.get()=='Host':
+   hub=self.host.hub
+   output=hub.output if hub else None
+   level=output.level_db if output and output.snapshot()['running'] else -90
+   self.meter['value']=max(0,min(100,(level+65)/65*100))
   animate_navigation(self,phase)
   self.glows.update(phase)
   color=f'#{int(45+phase*70):02x}{int(150+phase*105):02x}{int(65+phase*80):02x}' if not self.running else f'#{int(100+phase*85):02x}{int(20+phase*18):02x}{int(32+phase*18):02x}'
   self.big.configure(text=('DISCONNECT' if self.role.get()=='Guest' else '■   STOP') if self.running else ('CONNECT TO HOST' if self.role.get()=='Guest' else '▶   START'),bg=color,fg=TEXT if self.running else BG,highlightbackground=f'#{int(15+phase*25):02x}{int(65+phase*90):02x}{int(27+phase*35):02x}')
   for _,_,button in self.card_widgets:
-   if getattr(button,'hovered',False) and button.winfo_ismapped():
+   if getattr(button,'hovered',False) and button.winfo_ismapped() and str(button.cget('image'))==str(self.plus_image):
     hover=f'#{int(12+phase*12):02x}{int(37+phase*35):02x}{int(21+phase*17):02x}'
     button.configure(bg=hover,activebackground=hover,highlightbackground=f'#{int(28+phase*20):02x}{int(70+phase*55):02x}{int(41+phase*23):02x}')
   h=self.host.hub
   occupied=len(h.mixer.snapshot()['devices']) if h else len(self.room_devices) if self.role.get()=='Guest' else 0
   for i,(label,_,button) in enumerate(self.card_widgets):
-   if i<occupied:
-    ds=h.mixer.snapshot()['devices'] if h else self.room_devices
-    if i<len(ds) and ds[i]['muted']:
-     red=f'#{int(100+phase*85):02x}{int(20+phase*18):02x}{int(32+phase*18):02x}'
-     label.master.configure(highlightbackground=red,highlightcolor=red);button.configure(bg=red,activebackground=red,highlightbackground=red,highlightcolor=red)
-    continue
+   if i<occupied:continue
    elif getattr(button,'hovered',False) and button.winfo_ismapped():
     border=f'#{int(12+phase*12):02x}{int(37+phase*35):02x}{int(21+phase*17):02x}'
    else:border=PANEL
@@ -417,9 +519,22 @@ class App:
    red=f'#{int(100+phase*85):02x}{int(20+phase*18):02x}{int(32+phase*18):02x}'
    self.mute_button.configure(bg=red,activebackground=red,highlightbackground=red,highlightcolor=red)
   else:self.mute_button.configure(bg=PANEL,activebackground='#245534',highlightbackground='#214c32',highlightcolor='#214c32')
+  self.room_tools.update(self.card_devices,self.animation.get())
+  self.update_room_code()
   self.update_connect_availability()
-  if self.quitting and not any(w.thread and w.thread.is_alive() for w in self.local_workers) and not (self.worker.thread and self.worker.thread.is_alive()) and not (self.host.thread and self.host.thread.is_alive()):self.tray.stop();self.root.destroy();return
+  if self.quitting and not any(w.thread and w.thread.is_alive() for w in self.local_workers) and not (self.worker.thread and self.worker.thread.is_alive()) and not (self.host.thread and self.host.thread.is_alive()):
+   self.tray.stop()
+   if getattr(self,'bridge',None):self.bridge.stop()
+   self.root.destroy();return
   self.root.after(100,self.tick)
+ def accept_invite(self,value):
+  self.root.deiconify();self.root.lift()
+  if not value:return
+  try:
+   invite,_,_=parse_invite(value)
+   if self.running:self.messages.showinfo('Room invite','Leave or stop your current room before opening another invite.');return
+   self.role.set('Guest');self.change_role();self.tabs.select(self.dash);self.invite.set(invite);self.toggle()
+  except Exception as e:self.messages.showerror('Invalid invite',str(e))
  def run(self):self.root.mainloop()
 if __name__=='__main__':
  if '--verify-native-host' in sys.argv:
@@ -430,4 +545,13 @@ if __name__=='__main__':
   host.stop()
   if host.thread:host.thread.join(5)
   Path(sys.argv[sys.argv.index('--verify-native-host')+1]).write_text(json.dumps(result))
- else:App().run()
+ else:
+  incoming=next((arg for arg in sys.argv[1:] if arg.startswith('veyra://')),'')
+  bridge=LaunchBridge(lambda value:None)
+  if not bridge.forward(incoming):
+   app=App();app.bridge=bridge;bridge.notify=lambda value:app.events.put(('invite',value));bridge.start()
+   if getattr(sys,'frozen',False):
+    try:register_protocol()
+    except OSError as e:app.status.set('Clickable invites could not be registered: '+str(e))
+   if incoming:app.root.after(200,lambda:app.accept_invite(incoming))
+   app.run()

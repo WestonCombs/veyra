@@ -12,6 +12,11 @@ def discover(code,timeout=3):
  matches=set()
  with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
   sock.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1);sock.settimeout(.25)
+  # Windows reports ICMP port-unreachable as UDP recv WinError 10054.
+  # A closed localhost discovery port must not abort LAN discovery.
+  if hasattr(socket,'SIO_UDP_CONNRESET'):
+   try:sock.ioctl(socket.SIO_UDP_CONNRESET,False)
+   except OSError:pass
   for address in ['255.255.255.255','127.0.0.1']:
    try:sock.sendto(b'VEYRA_DISCOVER_V1',(address,PORT))
    except OSError:pass
@@ -20,7 +25,8 @@ def discover(code,timeout=3):
    try:
     data,peer=sock.recvfrom(2048);info=json.loads(data)
     if info.get('app')=='veyra' and info.get('code')==code:matches.add((peer[0],int(info['tls'])))
-   except (socket.timeout,ValueError,KeyError):continue
+   except ConnectionResetError:continue
+   except (socket.timeout,ValueError,KeyError,TypeError):continue
  if not matches:raise ValueError('Room not found on this Wi-Fi. Use Invite link instead, or allow Veyra through the host firewall (UDP 48789).')
  # A local reply and a LAN reply can describe the same host.
  if len(matches)>1:
