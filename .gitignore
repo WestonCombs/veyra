@@ -6,6 +6,7 @@ __pycache__/
 dist/
 work/
 *.spec
+!/Veyra Public.spec
 
 # Never publish machine identity, credentials or local exports
 *.crt
@@ -23,3 +24,6 @@ work/
 *.zip
 outputs/
 build/
+
+# Private preview animation with unverified redistribution rights
+/assets/speaker-neon.webp

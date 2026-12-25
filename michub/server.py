@@ -197,7 +197,7 @@ class Hub:
                     samples = np.frombuffer(msg.data, dtype="<i2", offset=8).astype(np.float32) / 32768
                     with self.mixer.lock:
                         mic = self.mixer.devices[device_id]
-                        mic.push(timestamp, samples, time.perf_counter()*1000)
+                        mic.push_remote(timestamp, samples, time.perf_counter()*1000, self.mixer.delay_ms)
                         if not mic.muted and not self.mixer.master_muted:
                             self.mixer.media.publish(b'L', device_id, samples)
                 elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
@@ -206,9 +206,10 @@ class Hub:
                     await ws.send_bytes(packet)
                 if time.monotonic() - last_status > 0.1:
                     d = self.mixer.devices[device_id]
-                    await ws.send_json({"type": "status", "active": self.mixer.output_source == device_id and not d.muted and not self.mixer.master_muted,
+                    devices = self.mixer.snapshot()["devices"]
+                    await ws.send_json({"type": "status", "active": any(row["id"] == device_id and row["active"] for row in devices),
                         "muted": d.muted, "host_muted": d.host_muted, "self_muted": d.self_muted, "id": device_id, "master_muted": self.mixer.master_muted,
-                        "output_running": self.output.snapshot()["running"], "level_db": d.level_db, "devices": self.mixer.snapshot()["devices"]})
+                        "output_running": self.output.snapshot()["running"], "level_db": d.level_db, "devices": devices})
                     last_status = time.monotonic()
         except (ValueError, TypeError, AttributeError, asyncio.TimeoutError) as exc:
             with contextlib.suppress(ConnectionError, RuntimeError):

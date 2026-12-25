@@ -23,7 +23,7 @@ start = next(i for i, text in enumerate(statements) if text.startswith("self.sty
 end = next(i for i, text in enumerate(statements) if text.startswith("self.room_tools=RoomTools"))
 layout = initializer.body[start:end]
 # Only the static layout segment is evaluated. All external actions are stubs.
-allowed = ("label", "button", "build_settings", "advanced_toggle",
+allowed = ("label", "button", "build_settings", "sync_startup_options", "advanced_toggle",
            "change_role", "confirm_microphone", "slot_action", "update_placeholder",
            "update_connect_availability", "welcome_room", "toggle_mute", "render_cards",
            "refresh_certificate", "current_certificate", "layout_certificate_buttons")
@@ -238,14 +238,6 @@ def open_picker_wheel(root,selector,page):
         settle(root)
 
 
-class LocalSender:
-    def __init__(self, hub, notify):
-        self.thread=None
-
-    def start(self, *args):
-        pass
-
-
 def setup(root):
     self=Mockup()
     self.root=root
@@ -261,12 +253,11 @@ def setup(root):
     self.card_devices=[]
     self.guest_id=None
     self.devices=[]
-    self.events=SimpleNamespace(put=lambda *_:None)
     self.room_tools=SimpleNamespace(menu=lambda *args:None)
     self.worker=SimpleNamespace(muted=True)
     self.host=SimpleNamespace(hub=SimpleNamespace(code="012345",addresses=["192.0.2.10"],
                                                   engine=SimpleNamespace(thread=SimpleNamespace(is_alive=lambda:False)),
-                                                  mixer=SimpleNamespace(devices={},snapshot=lambda:{"devices":self.devices})))
+                                                  mixer=SimpleNamespace(snapshot=lambda:{"devices":self.devices})))
     self.messages=Messages(root)
     def unexpected_error(title, message, **kwargs):
         raise AssertionError(f"Unexpected fixture error [{title}]: {message}")
@@ -450,7 +441,6 @@ def run(scale):
         dialog.destroy()
 
         app.local_workers=[]
-        app.host.hub.mixer.devices={device["id"]:device for device in app.devices}
         app.inputs.update({f"Synthetic alternative {i:02}":i+1 for i in range(30)})
         app.slot_action(3)
         settle(root)
@@ -468,13 +458,7 @@ def run(scale):
         data["local_picker_start"]={"tab_steps":keyboard_to(root,selector,start),**geometry(start,local.canvas)}
         assert data["local_picker_start"]["visible"]
         press_space(root,start)
-        assert app.local_enabled and isinstance(app.local_workers[-1],LocalSender) and not dialog.winfo_exists()
-        data["main_picker_fixture"]={
-            "registered_before_start":len(app.host.hub.mixer.devices),
-            "device_source":"synthetic",
-            "local_sender_stub_started":app.local_enabled,
-            "modal_closed":not dialog.winfo_exists(),
-        }
+        assert "connect_host_microphone" in app.actions and not dialog.winfo_exists()
 
         app.session_connected=True
         app.confirm_microphone("fixture.invalid","012345")

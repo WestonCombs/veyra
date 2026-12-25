@@ -27,6 +27,7 @@ raise SystemExit(pytest.main([
     "-q","-p","no:cacheprovider","tests/test_audio.py","tests/test_continuity.py",
     "tests/test_local_sender.py","tests/test_local_noise_filter.py","tests/test_room_tools.py",
     "tests/test_certificate_help.py","tests/test_discovery.py","tests/test_invites.py",
+    "tests/test_startup_migration.py","tests/test_tray_library.py",
     "test_no_account_onboarding.py","test_onboarding_layout.py","test_onboarding_wheel.py",
     "-k","not running_app_invite_handoff",
 ]))

@@ -5,7 +5,7 @@ from michub.dialogs import Dialog,Messages,Files
 from pathlib import Path
 from urllib.parse import urlsplit,parse_qs
 import sounddevice as sd
-import pystray
+from michub.tray_library import load_tray_library
 from michub.branding import icon_image,mic_icon,copy_icon,exit_icon,plus_icon,refresh_icon,eye_icon
 from PIL import ImageTk
 from michub.native_sender import NativeSender
@@ -19,11 +19,15 @@ from michub.invites import LaunchBridge,parse_invite,register_protocol
 
 from michub.matrix_theme import BG,PANEL,TEXT,MUTED,GREEN,ScrollPage,wrap_to_width,apply as apply_theme,animate_navigation
 class App:
- def __init__(self):
+ def __init__(self,windows_startup=False):
   self.root=tk.Tk();self.messages=Messages(self.root);self.files=Files(self.root);self.root.title('Veyra');self.root.geometry('1080x920');self.root.minsize(940,860);self.root.configure(bg=BG)
   self.path=Path(os.environ.get('LOCALAPPDATA','.'))/'CancelGroupMics'/'desktop.json'
   try:self.cfg=json.loads(self.path.read_text())
   except Exception:self.cfg={}
+  startup_enabled=windows_startup and self.cfg.get('startup',False)
+  if startup_enabled and self.cfg.get('startup_tray',False):self.root.withdraw()
+  self.startup_restore_mic=tk.BooleanVar(value=self.cfg.get('startup_restore_mic',False))
+  self.startup_tray=tk.BooleanVar(value=self.cfg.get('startup_tray',False))
   self.events=queue.Queue();self.worker=NativeSender(lambda k,v:self.events.put((k,v)));self.host=DesktopHost();self.running=False;self.quitting=False;self.local_workers=[];self.local_enabled=False;self.join_generation=0;self.room_devices=[];self.pending_join=None;self.connected_target=None;self.switch_target=None;self.join_prompted=False;self.session_connected=False;self.reported_muted=True
   self.role=tk.StringVar(value='Host' if self.cfg.get('host_default') else 'Guest');self.status=tk.StringVar(value='Ready when you are.');self.invite=tk.StringVar();self.name=tk.StringVar(value=self.cfg.get('name',socket.gethostname()));self.mic=tk.StringVar(value=self.cfg.get('mic',''));self.ca=tk.StringVar(value=self.cfg.get('ca',''));self.output=tk.StringVar(value=self.cfg.get('output',''));self.animation=tk.BooleanVar(value=self.cfg.get('animation',True));self.startup=tk.BooleanVar(value=self.cfg.get('startup',False));self.host_default=tk.BooleanVar(value=self.cfg.get('host_default',False));self.close_tray=tk.BooleanVar(value=self.cfg.get('close_tray',True));self.muted=tk.BooleanVar(value=False)
   self.root.veyra_animation=self.animation
@@ -95,8 +99,10 @@ class App:
   self.dashboard_page.reveal_on_focus(self.invite_entry,self.combo,self.big,self.mute_button,self.leave_button)
   self.room_tools=RoomTools(self);self.card_devices=[];self.guest_id=None
   self.build_settings();self.refresh_devices();self.change_role();apply_theme(self);self.glows=GlowTheme(self)
+  pystray=load_tray_library()
   self.tray=pystray.Icon('CancelGroupMics',icon_image(), 'Veyra',pystray.Menu(pystray.MenuItem('Open dashboard',lambda:self.events.put(('show',None)),default=True),pystray.MenuItem('Mute / unmute',lambda:self.events.put(('mute',None))),pystray.MenuItem('Quit',lambda:self.events.put(('quit',None)))))
   self.tray.run_detached();self.root.protocol('WM_DELETE_WINDOW',self.close);self.root.after(100,self.tick)
+  if startup_enabled and self.startup_restore_mic.get():self.root.after_idle(self.restore_host_microphone)
  def label(self,parent,text,size=11,color=TEXT):return tk.Label(parent,text=text,bg=BG,fg=color,font=('Consolas' if size<=10 else 'Segoe UI',size),anchor='w')
  def button(self,parent,text,command):
   button=tk.Button(parent,text=text,command=command,bg=PANEL,fg=GREEN,activebackground='#245534',activeforeground='#ffffff',relief='flat',bd=0,highlightthickness=1,highlightbackground='#214c32',padx=17,pady=11,cursor='hand2',font=('Segoe UI',10,'bold'))
@@ -105,7 +111,16 @@ class App:
   return button
  def build_settings(self):
   self.label(self.settings,'SYSTEM PREFERENCES',10,GREEN).pack(anchor='w');self.label(self.settings,'Your setup. Your rules.',28).pack(anchor='w',pady=(8,5));self.label(self.settings,'Set it once. Stay in the conversation.',11,MUTED).pack(anchor='w',pady=(0,20))
-  for title,var in [('Neon breathing animations',self.animation),('Keep running in the tray when I close the window',self.close_tray),('Open when I sign in to Windows',self.startup),('Present Profile Selection (Host / Guest)',self.profile_selection),('Open the host dashboard by default',self.host_default),('Show microphone level borders',self.level_borders)]:ttk.Checkbutton(self.settings,text=title,variable=var,command=self.save).pack(fill='x',anchor='w',pady=6)
+  for title,var in [('Neon breathing animations',self.animation),('Keep running in the tray when I close the window',self.close_tray)]:
+   ttk.Checkbutton(self.settings,text=title,variable=var,command=self.save).pack(fill='x',anchor='w',pady=6)
+  self.startup_checkbox=ttk.Checkbutton(self.settings,text='Open when I sign in to Windows',variable=self.startup,command=self.change_startup)
+  self.startup_checkbox.pack(fill='x',anchor='w',pady=6)
+  self.startup_options=ttk.Frame(self.settings)
+  for title,var in [('Restore my last host microphone',self.startup_restore_mic),('Start in the system tray',self.startup_tray)]:
+   ttk.Checkbutton(self.startup_options,text=title,variable=var,command=self.save).pack(fill='x',anchor='w',pady=4)
+  self.sync_startup_options()
+  for title,var in [('Present Profile Selection (Host / Guest)',self.profile_selection),('Open the host dashboard by default',self.host_default),('Show microphone level borders',self.level_borders)]:
+   ttk.Checkbutton(self.settings,text=title,variable=var,command=self.save).pack(fill='x',anchor='w',pady=6)
   self.label(self.settings,'Your microphone name').pack(anchor='w',pady=(16,5));ttk.Entry(self.settings,textvariable=self.name).pack(fill='x')
   self.name.trace_add('write',lambda *args:self.settings_changed())
   self.advanced_button=self.button(self.settings,'+  Advanced audio & connection',self.advanced_toggle);self.advanced_button.pack(fill='x',pady=(18,8))
@@ -204,6 +219,14 @@ class App:
    try:
     certificate_info(p);self.ca.set(p);self.save();self.refresh_certificate()
    except Exception as e:self.messages.showerror('Invalid certificate',str(e))
+ def sync_startup_options(self):
+  if self.startup.get():
+   self.startup_options.pack(fill='x',padx=(24,0),after=self.startup_checkbox)
+  else:
+   self.startup_options.pack_forget()
+ def change_startup(self):
+  self.sync_startup_options()
+  self.save()
  def save(self):
   if getattr(self,'settings_job',None):self.root.after_cancel(self.settings_job);self.settings_job=None
   try:
@@ -211,11 +234,11 @@ class App:
    with winreg.CreateKey(winreg.HKEY_CURRENT_USER,r'Software\Microsoft\Windows\CurrentVersion\Run') as key:
     if self.startup.get():
      command=f'"{sys.executable}"' if getattr(sys,'frozen',False) else f'"{sys.executable}" "{Path(__file__).resolve()}"'
-     winreg.SetValueEx(key,'CancelGroupMics',0,winreg.REG_SZ,command)
+     winreg.SetValueEx(key,'CancelGroupMics',0,winreg.REG_SZ,command+' --windows-startup')
     else:
      try:winreg.DeleteValue(key,'CancelGroupMics')
      except FileNotFoundError:pass
-   self.cfg=dict(level_borders=self.level_borders.get(),output=self.output.get(),delay_ms=int(self.delay.get()),profile_selection=self.profile_selection.get(),startup=self.startup.get(),host_default=self.host_default.get(),close_tray=self.close_tray.get(),animation=self.animation.get(),name=self.name.get(),ca=self.ca.get(),mic=self.mic.get())
+   self.cfg.update(level_borders=self.level_borders.get(),output=self.output.get(),delay_ms=int(self.delay.get()),profile_selection=self.profile_selection.get(),startup=self.startup.get(),startup_restore_mic=self.startup_restore_mic.get(),startup_tray=self.startup_tray.get(),host_default=self.host_default.get(),close_tray=self.close_tray.get(),animation=self.animation.get(),name=self.name.get(),ca=self.ca.get(),mic=self.mic.get())
    self.path.parent.mkdir(parents=True,exist_ok=True);self.path.write_text(json.dumps(self.cfg));self.rolebox.pack_forget()
    if self.profile_selection.get():self.rolebox.pack(side='right')
    self.status.set('Settings applied automatically.')
@@ -227,7 +250,6 @@ class App:
    self.outputs={f"{d['name']} · {apis[d['hostapi']]['name']}":i for i,d in ds if d['max_output_channels']}
    self.combo['values']=list(self.inputs);self.output_combo['values']=list(self.outputs)
    if self.mic.get() not in self.inputs:self.mic.set(next(iter(self.inputs),''))
-   if self.output.get() not in self.outputs:self.output.set(next((k for k in self.outputs if 'CABLE Input' in k and 'WASAPI' in k),''))
   except Exception as e:self.status.set(str(e))
  def change_role(self):
   if self.running:self.role.set('Host' if self.host.hub else 'Guest');self.status.set('Stop before switching roles.');return
@@ -374,12 +396,44 @@ class App:
    if self.mic.get() not in self.inputs:return
    worker=next((w for w in reversed(self.local_workers) if w.thread and w.thread.is_alive() and not w.done.is_set()),None)
    if worker:
+    self.remember_mic(host=True)
     worker.select_device(self.inputs[self.mic.get()])
     self.status.set('Changing microphone…')
   if self.role.get()=='Guest' and self.running and self.connected_target:
    self.switch_target=self.connected_target;self.worker.stop();self.status.set('Changing microphone…')
- def remember_mic(self):
-  self.cfg['mic']=self.mic.get();self.path.parent.mkdir(parents=True,exist_ok=True);self.path.write_text(json.dumps(self.cfg))
+ def remember_mic(self,host=False):
+  self.cfg['mic']=self.mic.get()
+  if host:
+   self.cfg['host_mic']=self.mic.get()
+   self.cfg['host_mic_confirmed']=True
+  self.path.parent.mkdir(parents=True,exist_ok=True)
+  self.path.write_text(json.dumps(self.cfg))
+ def connect_host_microphone(self,selection):
+  if selection not in self.inputs:raise ValueError('Select an available microphone.')
+  hub=self.host.hub
+  worker=LocalSender(hub,lambda k,v:self.events.put(('local_'+k,v)))
+  worker.start('http://localhost:8787',hub.code,self.name.get(),self.inputs[selection])
+  self.local_workers.append(worker)
+  self.mic.set(selection)
+  self.remember_mic(host=True)
+  self.local_enabled=True
+  self.mic_panel.pack(fill='x',before=self.big)
+ def restore_host_microphone(self):
+  selection=self.cfg.get('host_mic')
+  if self.running:return
+  self.role.set('Host')
+  self.change_role()
+  if not selection or self.cfg.get('host_mic_confirmed') is not True:
+   self.status.set('Select your host microphone in slot 1 once to enable startup restoration.')
+   return
+  if selection not in getattr(self,'inputs',{}):
+   self.status.set('Your saved host microphone is unavailable.')
+   return
+  saved_output=self.cfg.get('output')
+  if not saved_output or saved_output not in getattr(self,'outputs',{}) or self.output.get()!=saved_output:
+   self.status.set('Select an available call output and start the host microphone manually.')
+   return
+  self.ensure_host(lambda:self.connect_host_microphone(selection))
  def ensure_host(self,callback):
   if self.host.hub and self.host.hub.engine.thread.is_alive():callback();return
   if self.running:self.status.set('Room is starting. Please wait.');return
@@ -398,16 +452,14 @@ class App:
    for widget in frame.winfo_children():widget.destroy()
    viewport.canvas.yview_moveto(0)
    wrap_to_width(self.label(frame,'Microphone from this machine',22)).pack(fill='x',anchor='w',pady=12)
-   selection=tk.StringVar(value=self.mic.get());selector=ttk.Combobox(frame,textvariable=selection,values=list(self.inputs),state='readonly');selector.pack(fill='x',pady=14)
+   saved_host=self.cfg.get('host_mic')
+   selection=tk.StringVar(value=saved_host if saved_host in self.inputs else '');selector=ttk.Combobox(frame,textvariable=selection,values=list(self.inputs),state='readonly');selector.pack(fill='x',pady=14)
    def connect_local():
     h=self.host.hub
     if not page.winfo_exists():return
     try:
-     if selection.get() not in self.inputs:raise ValueError('Select an available microphone.')
-     if len(h.mixer.devices)>=4:raise ValueError('All four microphone slots are occupied.')
-     w=LocalSender(h,lambda k,v:self.events.put(('local_'+k,v)))
-     w.start('http://localhost:8787',h.code,self.name.get(),self.inputs[selection.get()]);self.local_workers.append(w)
-     self.mic.set(selection.get());self.remember_mic();self.local_enabled=True;self.mic_panel.pack(fill='x',before=self.big);page.destroy()
+     self.connect_host_microphone(selection.get())
+     page.destroy()
     except Exception as e:self.messages.showerror('Microphone',str(e),parent=page)
    start=self.button(frame,'START',lambda:self.ensure_host(connect_local));start.pack(fill='x',pady=15)
    viewport.reveal_on_focus(selector,start);selector.focus_set()
@@ -453,7 +505,7 @@ class App:
    level=0
    if i<len(ds):
     d=ds[i]
-    reading=d.get('meter_db',d['level_db'])
+    reading=-90 if d['muted'] else d.get('meter_db',d['level_db'])
     stale=d.get('stale',False)
     border,fill=microphone_colors(reading,d['active'],d['muted'],stale)
     red=f'#{int(100+phase*85):02x}{int(20+phase*18):02x}{int(32+phase*18):02x}'
@@ -519,7 +571,7 @@ class App:
      self.session_connected=True;self.mute_button.pack(side='left');self.guest_id=v.get('id');self.reported_muted=bool(v.get('muted'));self.leave_button.pack(side='right');self.room_devices=v.get('devices',[]);
      if not self.join_prompted:self.root.after(1,self.welcome_room)
      self.host_panel.pack(fill='x',after=self.guest);self.mic_panel.pack(fill='x',before=self.big)
-     self.mute_button.configure(image=self.mic_images[int(bool(v.get('muted') or self.worker.muted))]);self.meter['value']=max(0,(v['level_db']+65)/65*100)
+     self.mute_button.configure(image=self.mic_images[int(bool(v.get('muted') or self.worker.muted))]);self.meter['value']=0 if v.get('muted') or self.worker.muted else max(0,(v['level_db']+65)/65*100)
      self.status.set('Muted' if v.get('muted') else 'On air' if v.get('active') and v.get('output_running') else 'Connected · standing by')
   except queue.Empty:pass
   phase=(math.sin(__import__('time').monotonic()*.55)+1)/2 if self.animation.get() else .5
@@ -566,7 +618,18 @@ class App:
    self.role.set('Guest');self.change_role();self.tabs.select(self.dashboard_page);self.invite.set(invite);self.toggle()
   except Exception as e:self.messages.showerror('Invalid invite',str(e))
  def run(self):self.root.mainloop()
+def hold_installation_lock():
+ # Hold an open handle so the updater cannot acquire its exclusive file lock.
+ if sys.platform!='win32' or not getattr(sys,'frozen',False):
+  return None
+ install_dir=Path(os.environ['LOCALAPPDATA'])/'Programs'/'Veyra'
+ if Path(sys.executable).parent.resolve()!=install_dir.resolve():
+  return None
+ return (install_dir/'update.lock').open('a+b')
+
 if __name__=='__main__':
+ try:installation_lock=hold_installation_lock()
+ except PermissionError:raise SystemExit('Veyra is being updated. Open it again after the update finishes.')
  if '--verify-native-host' in sys.argv:
   import time
   host=DesktopHost();host.start();deadline=time.time()+10
@@ -579,7 +642,7 @@ if __name__=='__main__':
   incoming=next((arg for arg in sys.argv[1:] if arg.startswith('veyra://')),'')
   bridge=LaunchBridge(lambda value:None)
   if not bridge.forward(incoming):
-   app=App();app.bridge=bridge;bridge.notify=lambda value:app.events.put(('invite',value));bridge.start()
+   app=App(windows_startup='--windows-startup' in sys.argv);app.bridge=bridge;bridge.notify=lambda value:app.events.put(('invite',value));bridge.start()
    if getattr(sys,'frozen',False):
     try:register_protocol()
     except OSError as e:app.status.set('Clickable invites could not be registered: '+str(e))

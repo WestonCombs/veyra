@@ -59,6 +59,7 @@ class LocalSender:
        output=np.clip(output,-.98,.98)
       d.level_db=db(samples);m.output_db=db(output);m.active=None if d.muted or m.master_muted else d.id
       m.output_source=m.active if m.output_db>-90 else None
+      if m.output_source is not None:m.last_routed_source=m.output_source
       self.hub.output.feed(output)
       if getattr(self.hub.output,'stream',None) is not None:m.media.publish(b'T',m.output_source,output)
    with sd.InputStream(device=device,samplerate=rate,blocksize=round(rate*.02),channels=1,dtype='float32',callback=callback):

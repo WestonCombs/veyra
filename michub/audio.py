@@ -48,6 +48,42 @@ class Device:
     packets: deque = field(default_factory=lambda: deque(maxlen=150))
     last_end: int = 0
     voice_until: float = 0.0
+    missed_frames: int = 0
+    clock_adjustment: float = 0.0
+    recent_levels: deque = field(default_factory=lambda: deque(maxlen=75))
+    noise_db: float = -90.0
+
+    def update_priority(self, now_ms, gate_db):
+        # A constant fan or open microphone can be louder than distant speech.
+        # Learn the lower envelope and discount levels close to that baseline.
+        self.recent_levels.append(self.level_db)
+        if len(self.recent_levels) >= 35:
+            self.noise_db = sorted(self.recent_levels)[len(self.recent_levels) // 10]
+        above_floor = self.level_db - self.noise_db
+        penalty = min(18, max(0, 12 - above_floor) * 1.5)
+        score = self.level_db - penalty
+        self.score_db = max(score, self.score_db - 5)
+        if self.level_db > gate_db:
+            self.voice_until = now_ms + 300
+
+
+    def push_remote(self, timestamp_ms, samples, now_ms, delay_ms):
+        # Some drivers report capture times older than the entire playout
+        # buffer. Rebase only a sustained miss, never an isolated late packet.
+        age = now_ms - timestamp_ms
+        if not math.isfinite(age) or abs(age) > 2500:
+            raise ValueError("Audio timestamp is outside the live window. Reconnect to resync.")
+        adjusted_age = age - self.clock_adjustment
+        if adjusted_age > delay_ms or adjusted_age < -40:
+            self.missed_frames += 1
+            if self.missed_frames >= 8:
+                self.clock_adjustment = age - min(40, delay_ms / 2)
+                self.missed_frames = 0
+                self.packets.clear()
+                self.last_end = 0
+        else:
+            self.missed_frames = 0
+        self.push(timestamp_ms + self.clock_adjustment, samples, now_ms)
 
     def push(self, timestamp_ms, samples, now_ms):
         if not math.isfinite(timestamp_ms) or abs(timestamp_ms - now_ms) > 2500:
@@ -99,6 +135,7 @@ class Mixer:
         self.last_voice = 0.0
         self.output_db = -90.0
         self.output_source = None
+        self.last_routed_source = None
         self.switches = 0
         self.last_sample = 0.0
         self.fade_remaining = 0
@@ -131,7 +168,12 @@ class Mixer:
             else:
                 device.host_muted = muted
             if was_muted != device.muted:
-                device.score_db = -90
+                device.score_db = device.level_db = device.meter_db = -90
+                device.recent_levels.clear()
+                device.noise_db = -90
+                if self.output_source == device_id:
+                    self.output_source = None
+                    self.last_sample = 0.0
                 device.voice_until = 0
                 device.packets.clear()
                 device.last_end = 0
@@ -164,12 +206,12 @@ class Mixer:
                 d.level_db = db(samples)
                 # Fast attack, short release; do not let a missing/stale feed
                 # remain a candidate because of its previous envelope.
-                d.score_db = d.level_db if d.level_db > d.score_db else max(d.level_db, d.score_db - 5)
-                if d.level_db > self.gate_db:
-                    d.voice_until = now_ms + 300
+                if d.muted:
+                    continue
+                d.update_priority(now_ms, self.gate_db)
                 # Keep quiet syllables and word endings after speech starts.
                 # Still exclude missing packets, muted and stale feeds.
-                if not d.muted and now_ms - d.last_received < 500 and np.any(samples) and now_ms <= d.voice_until:
+                if now_ms - d.last_received < 500 and np.any(samples) and now_ms <= d.voice_until:
                     blocks[d.id] = samples
             previous = self.active
             if self.pinned is not None:
@@ -189,7 +231,9 @@ class Mixer:
                 elif best != self.active and self.devices[best].score_db > current.score_db + self.margin_db:
                     if self.challenger != best:
                         self.challenger, self.challenge_since = best, now_ms
-                    if now_ms - self.challenge_since >= self.hold_ms:
+                    # Yield quickly when the incumbent has settled to background.
+                    quiet = current.level_db <= max(self.gate_db, current.noise_db + 3)
+                    if now_ms - self.challenge_since >= (40 if quiet else self.hold_ms):
                         self.active, self.challenger = best, None
                 else:
                     self.challenger = None
@@ -220,14 +264,29 @@ class Mixer:
             self.was_silent = silent or self.master_muted
             self.output_db = db(output)
             self.output_source = self.active if self.output_db > -90 and not self.master_muted and self.active in blocks else None
+            if self.output_source is not None:
+                self.last_routed_source = self.output_source
             return output
+
+    def on_air_source(self):
+        # The badge tracks the assigned mic through gaps in the audio gate.
+        if self.master_muted:
+            return None
+        eligible = [d.id for d in self.devices.values() if not d.muted]
+        if self.pinned in eligible:
+            return self.pinned
+        for source in (self.output_source, self.last_routed_source):
+            if source in eligible:
+                return source
+        return next(iter(eligible), None)
 
     def snapshot(self):
         with self.lock:
+            on_air = self.on_air_source()
             return {
                 "devices": [{"id": d.id, "name": d.name, "gain_db": d.gain_db,
-                             "muted": d.muted, "host_muted": d.host_muted, "self_muted": d.self_muted, "level_db": round(d.level_db, 1), "meter_db": round(d.meter_db, 1),
-                             "active": d.id == self.output_source and not d.muted and not self.master_muted,
+                             "muted": d.muted, "local": d.local, "suppress_noise": d.suppress_noise, "host_muted": d.host_muted, "self_muted": d.self_muted, "level_db": round(d.level_db, 1), "meter_db": round(d.meter_db, 1),
+                             "active": d.id == on_air,
                              "stale": time.perf_counter()*1000 - d.last_received > 1000,
                              "late_packets": d.late_packets} for d in self.devices.values()],
                 "active": self.active, "master_muted": self.master_muted,

@@ -1,7 +1,5 @@
 """Local playback and offline captions for explicitly selected room sources."""
 
-import colorsys
-
 import json
 
 from pathlib import Path
@@ -19,6 +17,7 @@ import tkinter as tk
 from tkinter import font, ttk
 
 import numpy as np
+from PIL import Image, ImageOps, ImageTk
 
 
 
@@ -42,11 +41,13 @@ class RoomTools:
 
         self.window = None
 
-        self.audio = queue.Queue(maxsize=200)
+        self.audio = queue.Queue(maxsize=600)
 
         self.results = queue.Queue()
 
         self.decoder = None
+        self.caption_error = ''
+        self.last_caption_audio = 0.0
 
         self.caption_colors = {}
         self.palette = ['#75e4ad','#9bc4ff','#ffc48b','#eab1ff','#ff9db5','#e8df87']
@@ -56,13 +57,11 @@ class RoomTools:
 
         self.host_media = None
 
-        self.previous = None
-
-        self.origin = self.position = None
-
-        self.transition = 0
-
-
+        self.neon_target = None
+        self.neon_canvases = {}
+        self.neon_clip = None
+        self.neon_job = None
+        self.neon_frame = 0
 
     def subscribe(self):
 
@@ -179,12 +178,15 @@ class RoomTools:
 
             model = base / 'speech-model'
 
+            if not model.is_dir() and not getattr(sys, 'frozen', False):
+                model = base / 'work' / 'caption-model' / 'vosk-model-en-us-0.22-lgraph'
             if not model.is_dir():
 
                 self.app.messages.showinfo('Speech to text', 'Use the Veyra build with the offline speech model included.')
 
                 return
 
+            self.caption_error = ''
             self.decoder = threading.Thread(target=self.decode, args=(model,), daemon=True)
 
             self.decoder.start()
@@ -215,7 +217,7 @@ class RoomTools:
 
         self.window.geometry('660x420')
 
-        self.window.transient(self.app.root)
+        # Keep this top-level window unowned so it minimizes independently.
 
         toolbar = tk.Frame(self.window, bg=PANEL)
         toolbar.pack(fill='x', padx=12, pady=(12,0))
@@ -287,7 +289,8 @@ class RoomTools:
 
             try:
 
-                self.audio.put_nowait((key, packet[9:], time.monotonic()))
+                self.last_caption_audio = time.monotonic()
+                self.audio.put_nowait((key, packet[9:], self.last_caption_audio))
 
             except queue.Full:
 
@@ -370,63 +373,131 @@ class RoomTools:
                 break
             if self.window and self.window.winfo_exists():
                 if kind == 'error':
-                    self.live_text.set('Could not start speech recognition. '+text)
+                    self.caption_error = 'Speech recognition failed. ' + text
                 elif key in self.captions:
                     self.transcript.configure(state='normal')
                     self.show_caption(kind,key,text,*timing)
                     self.transcript.configure(state='disabled')
-                    if text:self.live_text.set('')
+
         now = time.monotonic()
 
-        target = next((i for i,d in enumerate(devices) if d['active']), None)
+        if self.window and self.window.winfo_exists():
+            selected = [d for d in devices if d['id'] in self.captions]
+            if self.caption_error:
+                status = self.caption_error
+            elif not selected:
+                status = 'Right-click a connected microphone to enable speech to text.'
+            elif all(d['muted'] for d in selected):
+                status = 'Selected microphones are muted.'
+            elif now - self.last_caption_audio > 1:
+                status = 'Waiting for call output from ' + ', '.join(d['name'] for d in selected)
+            else:
+                status = 'Listening for speech in the call output...'
+            if self.live_text.get() != status:
+                self.live_text.set(status)
 
-        if target != self.previous:
+        target = next((i for i, device in enumerate(devices)
+                       if device['active'] and not device['muted']), None)
+        self.set_neon_cards(len(devices) if animated else 0, target)
 
-            self.origin = self.position
-
-            self.previous, self.transition = target, now
-
-        if target is None:
-
-            self.position = None
-
+    def set_neon_cards(self, count, target):
+        self.neon_target = target
+        for index in tuple(self.neon_canvases):
+            if index >= count:
+                self.neon_canvases.pop(index).destroy()
+        if not count:
+            if self.neon_job is not None:
+                self.app.root.after_cancel(self.neon_job)
+                self.neon_job = None
             return
+        if self.neon_clip is None:
+            base = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parent.parent))
+            try:
+                self.neon_clip = Image.open(base / 'assets' / 'speaker-neon.webp')
+            except OSError:
+                return
+        for index in range(count):
+            if index not in self.neon_canvases:
+                self.neon_canvases[index] = self.create_neon_canvas(index)
+            canvas = self.neon_canvases[index]
+            canvas.tk.call('raise', canvas._w)
+        if self.neon_job is None:
+            self.neon_job = self.app.root.after_idle(self.draw_neon_frame)
 
-        x,y = target%2,target//2
+    def create_neon_canvas(self, index):
+        card = self.app.card_widgets[index][0].master
+        canvas = tk.Canvas(card, bd=0, highlightthickness=0)
+        inset = card.winfo_pixels(card.cget('highlightthickness'))
+        canvas.place(x=inset, y=inset, relwidth=1, relheight=1,
+                     width=-2*inset, height=-2*inset, bordermode='outside')
+        canvas.bind('<Button-3>', lambda event: self.menu(event, index))
+        canvas.bind('<Button-1>', lambda event: self.click_neon_control(event, index))
+        canvas.background_image = canvas.create_image(0, 0, anchor='nw')
+        return canvas
 
-        t = min(1,(now-self.transition)/.5) if animated else 1
+    def draw_neon_frame(self):
+        clip = self.neon_clip
+        clip.seek(self.neon_frame)
+        rgb = clip.convert('RGB')
+        black = Image.new('RGB', rgb.size)
+        frames = {True: Image.blend(rgb, black, .30), False: Image.blend(rgb, black, .70)}
+        for index, canvas in self.neon_canvases.items():
+            size = (canvas.winfo_width(), canvas.winfo_height())
+            frame = ImageOps.fit(frames[index == self.neon_target], size, Image.Resampling.BILINEAR)
+            canvas.neon_photo = ImageTk.PhotoImage(frame, master=canvas)
+            canvas.itemconfigure(canvas.background_image, image=canvas.neon_photo)
+            self.draw_neon_controls(canvas, index)
+        self.neon_frame = (self.neon_frame + 1) % clip.n_frames
+        self.neon_job = self.app.root.after(50, self.draw_neon_frame)
 
-        t = t*t*(3-2*t)
+    def neon_bounds(self, canvas, widget):
+        x = widget.winfo_x() - canvas.winfo_x()
+        y = widget.winfo_y() - canvas.winfo_y()
+        return x, y, x + widget.winfo_width(), y + widget.winfo_height()
 
-        ox,oy = self.origin or (x,y)
+    def outlined_neon_text(self, canvas, widget, centered=False):
+        x, y, right, bottom = self.neon_bounds(canvas, widget)
+        x = (x + right) // 2 if centered else x + 2
+        y = (y + bottom) // 2
+        options = dict(text=widget.cget('text'), font=widget.cget('font'),
+                       anchor='center' if centered else 'w', tags='overlay')
+        for dx, dy in ((-1, -1), (-1, 1), (1, -1), (1, 1), (-1, 0),
+                       (1, 0), (0, -1), (0, 1)):
+            canvas.create_text(x + dx, y + dy, fill='#030806', **options)
+        canvas.create_text(x, y, fill=widget.cget('fg'), **options)
 
-        self.position = ox+(x-ox)*t,oy+(y-oy)*t
-
-        for i,(label,_,button) in enumerate(self.app.card_widgets[:len(devices)]):
-
-            if devices[i]['muted']:
-
+    def draw_neon_controls(self, canvas, index):
+        label, bar, host = self.app.card_widgets[index]
+        canvas.delete('overlay')
+        self.outlined_neon_text(canvas, label)
+        x, y, right, bottom = self.neon_bounds(canvas, bar)
+        canvas.create_rectangle(x, y, right, bottom, fill=bar.cget('bg'),
+                                width=0, tags='overlay')
+        _, _, level, _ = bar.coords(bar.fill)
+        canvas.create_rectangle(x, y, x + level, bottom, fill=bar.itemcget(bar.fill, 'fill'),
+                                width=0, tags='overlay')
+        for control, caption in ((host, host.host_caption), (host.personal, host.personal_caption)):
+            if not control.place_info():
                 continue
+            x, y, right, bottom = self.neon_bounds(canvas, control)
+            color = '#ff798c' if str(control.cget('image')) == str(self.app.mic_images[1]) else '#8affad'
+            canvas.create_rectangle(x, y, right, bottom, outline='#030806', width=3, tags='overlay')
+            canvas.create_rectangle(x, y, right, bottom, outline=color, tags='overlay')
+            canvas.create_image((x+right)//2, (y+bottom)//2, image=control.cget('image'), tags='overlay')
+            self.outlined_neon_text(canvas, caption, centered=True)
 
-            distance = ((i%2-self.position[0])**2+(i//2-self.position[1])**2)**.5
-
-            weight = max(0,1-distance)*.34
-
-            if weight:
-
-                rgb = colorsys.hsv_to_rgb((now*.35 if animated else .32)%1,.76,.85)
-
-                fill = '#'+''.join(f'{int(a*(1-weight)+b*255*weight):02x}' for a,b in zip((11,28,18),rgb))
-
-                label.master.configure(bg=fill)
-
-                label.configure(bg=fill)
-
-
-
-
+    def click_neon_control(self, event, index):
+        canvas = event.widget
+        host = self.app.card_widgets[index][2]
+        for control in (host, host.personal):
+            if control.place_info() and control.cget('state') == 'normal':
+                x, y, right, bottom = self.neon_bounds(canvas, control)
+                if x <= event.x <= right and y <= event.y <= bottom:
+                    control.invoke()
+                    return
 
     def reset(self):
+        self.set_neon_cards(0, None)
 
         for output in self.listening.values():
 
