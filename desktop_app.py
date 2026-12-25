@@ -17,7 +17,7 @@ from michub.mic_visuals import microphone_colors
 from michub.certificate_info import certificate_info,certificate_problem
 from michub.invites import LaunchBridge,parse_invite,register_protocol
 
-from michub.matrix_theme import BG,PANEL,TEXT,MUTED,GREEN,ScrollPage,apply as apply_theme,animate_navigation
+from michub.matrix_theme import BG,PANEL,TEXT,MUTED,GREEN,ScrollPage,wrap_to_width,apply as apply_theme,animate_navigation
 class App:
  def __init__(self):
   self.root=tk.Tk();self.messages=Messages(self.root);self.files=Files(self.root);self.root.title('Veyra');self.root.geometry('1080x920');self.root.minsize(940,860);self.root.configure(bg=BG)
@@ -56,16 +56,19 @@ class App:
   self.attach_tooltip(self.eye_button,'Show or hide room code');self.attach_tooltip(self.code_copy,'Copy room code')
   self.rolebox.bind('<<ComboboxSelected>>',lambda e:self.change_role())
   self.tabs=ttk.Notebook(outer);self.tabs.pack(fill='both',expand=True,pady=22)
-  self.dash=ttk.Frame(self.tabs,padding=24);self.settings_page=ScrollPage(self.tabs);self.settings=self.settings_page.body;self.tabs.add(self.dash,text='  Dashboard  ');self.tabs.add(self.settings_page,text='  Settings  ')
+  self.dashboard_page=ScrollPage(self.tabs);self.dash=self.dashboard_page.body;self.settings_page=ScrollPage(self.tabs);self.settings=self.settings_page.body;self.tabs.add(self.dashboard_page,text='  Dashboard  ');self.tabs.add(self.settings_page,text='  Settings  ')
   self.heading=self.label(self.dash,'Your voice. Connected.',30);self.heading.pack(anchor='w')
-  self.label(self.dash,'A quiet background. A clear conversation.',11,MUTED).pack(anchor='w',pady=(5,20))
+  self.subtitle=self.label(self.dash,'A quiet background. A clear conversation.',11,MUTED);self.subtitle.pack(anchor='w',pady=(5,20))
   self.guest=tk.Frame(self.dash,bg=BG);self.guest.pack(fill='x')
   self.label(self.guest,'ROOM CODE OR INVITE LINK',11,GREEN).pack(anchor='w')
   self.invite_entry=ttk.Entry(self.guest,textvariable=self.invite);self.invite_entry.pack(fill='x',pady=8)
   self.placeholder=tk.Label(self.invite_entry,text='e.g. 123456 or https://host.example:8788/setup#code=123456',bg=PANEL,fg='#52675a',font=('Segoe UI',11),cursor='xterm')
   self.placeholder.place(x=12,rely=.5,anchor='w');self.placeholder.bind('<Button-1>',lambda e:self.invite_entry.focus_set())
   self.invite.trace_add('write',lambda *a:self.update_placeholder());self.invite_entry.bind('<FocusIn>',lambda e:self.placeholder.place_forget());self.invite_entry.bind('<FocusOut>',lambda e:self.update_placeholder())
-  self.label(self.guest,'Room code finds hosts on the same Wi-Fi network. Links connect to a reachable host on the same or a different network.',10,MUTED).pack(anchor='w')
+  join_method=self.label(self.guest,'Join without an account. Enter the six-digit code on the same local network, or paste the invite link if your device can reach the host.',10,MUTED)
+  wrap_to_width(join_method).pack(fill='x',anchor='w')
+  join_help=self.label(self.guest,'Get the host’s exported public .crt through a channel you trust and select it in Settings → Advanced audio & connection. You’ll choose a microphone and join muted.',10,MUTED)
+  wrap_to_width(join_help).pack(fill='x',anchor='w',pady=(4,0))
   self.host_panel=tk.Frame(self.dash,bg=BG)
   self.mic_images=[ImageTk.PhotoImage(mic_icon(False,32)),ImageTk.PhotoImage(mic_icon(True,32))];self.copy_image=ImageTk.PhotoImage(copy_icon());self.plus_image=ImageTk.PhotoImage(plus_icon())
   self.cards=tk.Frame(self.host_panel,bg=BG);self.cards.pack(fill='x',pady=12);self.card_widgets=[]
@@ -75,6 +78,7 @@ class App:
    bar.fill=bar.create_rectangle(0,0,0,8,fill='#68ff8c',width=0)
    b=self.button(f,'+',lambda index=i:self.slot_action(index));b.configure(padx=0,pady=0,width=2,height=1);b.hovered=False;b.own_glow=True;b.bind('<Enter>',lambda e,b=b:setattr(b,'hovered',True));b.bind('<Leave>',lambda e,b=b:self.leave_slot_hover(b));b.place(relx=1,x=-3,rely=.5,anchor='e',width=60,height=60);self.card_widgets.append((l,bar,b))
    b.personal=self.button(f,'',lambda index=i:self.mute_personal(index))
+   self.dashboard_page.reveal_on_focus(b,b.personal,region=f)
    b.host_caption=self.label(f,'Host',9,MUTED)
    b.personal_caption=self.label(f,'Self',9,MUTED)
    for widget in (f,l,bar,b,b.personal,b.host_caption,b.personal_caption):
@@ -82,12 +86,13 @@ class App:
 
   self.mic_panel=tk.Frame(self.dash,bg=BG);self.mic_panel.pack(fill='x');self.label(self.mic_panel,'YOUR MICROPHONE',10,MUTED).pack(anchor='w',pady=(18,4));self.combo=ttk.Combobox(self.mic_panel,textvariable=self.mic,state='readonly');self.combo.pack(fill='x');self.combo.bind('<<ComboboxSelected>>',lambda e:self.change_microphone())
   self.big=tk.Button(self.dash,text='START',command=self.toggle,bg=GREEN,fg=BG,font=('Segoe UI',20,'bold'),relief='flat',height=2,cursor='hand2');self.big.pack(fill='x',pady=(22,12))
-  ttk.Label(self.dash,textvariable=self.status,wraplength=820,width=90).pack(anchor='w',fill='x')
+  wrap_to_width(ttk.Label(self.dash,textvariable=self.status)).pack(anchor='w',fill='x')
   self.meter_caption=self.label(self.dash,'',10,MUTED);self.meter_caption.pack(anchor='w',pady=(6,0))
   self.meter=ttk.Progressbar(self.dash,maximum=100);self.meter.pack(fill='x',pady=12)
-  self.room_actions=tk.Frame(self.dash,bg=BG,height=54);self.room_actions.pack(fill='x',pady=4);self.room_actions.pack_propagate(False)
-  self.mute_button=self.button(self.room_actions,'',self.toggle_mute);self.mute_button.own_glow=True;self.mute_button.configure(image=self.mic_images[0],padx=7,pady=5);self.mute_button.pack(anchor='w')
+  self.room_actions=tk.Frame(self.dash,bg=BG);self.room_actions.pack(fill='x',pady=4)
+  self.mute_button=self.button(self.room_actions,'',self.toggle_mute);self.mute_button.own_glow=True;self.mute_button.configure(image=self.mic_images[0],padx=7,pady=5);self.mute_button.pack(side='left')
   self.mute_button.pack_forget();self.exit_image=ImageTk.PhotoImage(exit_icon());self.leave_button=self.button(self.room_actions,'  Leave room',self.leave_room);self.leave_button.configure(image=self.exit_image,compound='left')
+  self.dashboard_page.reveal_on_focus(self.invite_entry,self.combo,self.big,self.mute_button,self.leave_button)
   self.room_tools=RoomTools(self);self.card_devices=[];self.guest_id=None
   self.build_settings();self.refresh_devices();self.change_role();apply_theme(self);self.glows=GlowTheme(self)
   self.tray=pystray.Icon('CancelGroupMics',icon_image(), 'Veyra',pystray.Menu(pystray.MenuItem('Open dashboard',lambda:self.events.put(('show',None)),default=True),pystray.MenuItem('Mute / unmute',lambda:self.events.put(('mute',None))),pystray.MenuItem('Quit',lambda:self.events.put(('quit',None)))))
@@ -110,12 +115,16 @@ class App:
   self.output_combo=ttk.Combobox(output_row,textvariable=self.output,state='readonly',values=[]);self.output_combo.pack(side='left',fill='x',expand=True);self.output_combo.bind('<<ComboboxSelected>>',self.output_changed)
   self.refresh_image=ImageTk.PhotoImage(refresh_icon());self.refresh_button=self.button(output_row,'',self.refresh_devices);self.refresh_button.configure(image=self.refresh_image,padx=8,pady=6);self.refresh_button.pack(side='right',padx=(8,0))
   self.attach_tooltip(self.refresh_button,'Refresh audio devices')
-  self.label(self.advanced,'Trusted Hub Certificate (Required, if connecting to a host)').pack(anchor='w')
-  certificate_row=tk.Frame(self.advanced,bg=BG);certificate_row.pack(fill='x',pady=7)
-  self.certificate_button=self.button(certificate_row,'Choose a certificate to use',self.certificate_action);self.certificate_button.pack(side='left')
-  self.export_button=self.button(certificate_row,'Export certificate',self.export_ca);self.export_button.pack(side='left',padx=(10,0))
-  self.delete_certificate_button=self.button(certificate_row,'Delete certificate',self.delete_certificate);self.delete_certificate_button.danger=True;self.delete_certificate_button.configure(bg='#481923',fg='#ffadb8',activebackground='#8d2638',highlightbackground='#903348')
-  self.label(self.advanced,'Guests select the host’s public certificate once. Windows installation is not needed.',10,MUTED).pack(anchor='w',pady=5)
+  wrap_to_width(self.label(self.advanced,'Trusted Hub Certificate (Required, if connecting to a host)')).pack(anchor='w',fill='x')
+  self.certificate_row=tk.Frame(self.advanced,bg=BG);self.certificate_row.pack(fill='x',pady=7)
+  self.certificate_button=self.button(self.certificate_row,'Choose a certificate to use',self.certificate_action)
+  self.export_button=self.button(self.certificate_row,'Export certificate',self.export_ca)
+  self.delete_certificate_button=self.button(self.certificate_row,'Delete certificate',self.delete_certificate);self.delete_certificate_button.danger=True;self.delete_certificate_button.configure(bg='#481923',fg='#ffadb8',activebackground='#8d2638',highlightbackground='#903348')
+  self.certificate_row.bind('<Configure>',lambda e:self.layout_certificate_buttons())
+  self.layout_certificate_buttons()
+  cert_help=self.label(self.advanced,'Select the host’s public .crt received through a channel you trust. Veyra uses it to verify the host. You don’t need to install it in Windows.',10,MUTED)
+  wrap_to_width(cert_help).pack(anchor='w',fill='x',pady=5)
+  self.settings_page.reveal_on_focus(self.certificate_button,self.export_button,self.delete_certificate_button)
   self.label(self.advanced,'Wi-Fi buffer · increase if audio breaks up').pack(anchor='w');self.delay=tk.DoubleVar(value=self.cfg.get('delay_ms',180));ttk.Scale(self.advanced,from_=80,to=1000,variable=self.delay,command=lambda v:self.set_delay()).pack(fill='x')
   self.label(self.advanced,'Discord microphone: CABLE Output. Use headphones for playback.',10,MUTED).pack(anchor='w',pady=8)
  def attach_tooltip(self,widget,text):
@@ -153,13 +162,24 @@ class App:
   self.settings_changed()
  def current_certificate(self):
   return Path(self.ca.get()) if self.ca.get() else None
+ def layout_certificate_buttons(self):
+  controls=(self.certificate_button,self.export_button,self.delete_certificate_button)
+  shown=controls if self.ca.get() else controls[:2]
+  gap=10
+  width=sum(control.winfo_reqwidth() for control in shown)+gap*(len(shown)-1)
+  inline=width<=self.certificate_row.winfo_width()
+  layout=(shown,inline)
+  if getattr(self,'certificate_layout',None)==layout:return
+  self.certificate_layout=layout
+  for control in controls:control.grid_forget()
+  for index,control in enumerate(shown):
+   if inline:control.grid(row=0,column=index,sticky='w',padx=(gap if index else 0,0))
+   else:control.grid(row=index,column=0,sticky='w',pady=(4 if index else 0,0))
  def refresh_certificate(self):
   try:certificate_info(self.current_certificate());valid=True
   except Exception:valid=False
   if hasattr(self,'certificate_button'):self.certificate_button.configure(text='View certificate' if valid else 'Choose a certificate to use')
-  if hasattr(self,'delete_certificate_button'):
-   if self.ca.get():self.delete_certificate_button.pack(side='left',padx=(10,0))
-   else:self.delete_certificate_button.pack_forget()
+  if hasattr(self,'certificate_row'):self.certificate_row.after_idle(self.layout_certificate_buttons)
   return valid
  def delete_certificate(self):
   self.ca.set('');self.save();self.refresh_certificate();self.status.set('Certificate selection removed. The file was not deleted.')
@@ -216,10 +236,10 @@ class App:
   self.mic_panel.pack_forget()
   if self.running and not ishost or ishost and self.local_enabled:self.mic_panel.pack(fill='x',before=self.big)
   self.mute_button.pack_forget()
-  if not ishost and self.session_connected:self.mute_button.pack(anchor='w')
+  if not ishost and self.session_connected:self.mute_button.pack(side='left')
   self.heading.configure(text='Your room. In harmony.' if ishost else 'Your voice. Connected.')
   self.guest.pack_forget();self.host_panel.pack_forget()
-  (self.host_panel if ishost else self.guest).pack(fill='x',after=self.dash.winfo_children()[1]);self.render_cards()
+  (self.host_panel if ishost else self.guest).pack(fill='x',after=self.subtitle);self.render_cards()
  def toggle(self):
   if self.role.get()=='Guest' and not self.running and not self.invite.get().strip():return
   if self.running:
@@ -286,7 +306,7 @@ class App:
   h=self.host.hub
   if not h or not h.addresses:self.status.set('Start the host to create an invite.');return
   link=f'http://{h.addresses[0]}:8787/setup#code={h.code}&tls=8788'
-  self.root.clipboard_clear();self.root.clipboard_append(link);self.status.set('Invite copied. Guests can paste it into their app.')
+  self.root.clipboard_clear();self.root.clipboard_append(link);self.status.set('Invite copied. Send your exported public .crt separately.')
  def toggle_mute(self):
   if not self.session_connected:return
   self.worker.muted=not self.worker.muted;self.mute_button.configure(image=self.mic_images[int(self.worker.muted)])
@@ -328,10 +348,11 @@ class App:
  def confirm_microphone(self,address,code):
   self.status.set('Host found. Choose your microphone to finish connecting.')
   page=Dialog(self.root);page.title('Choose your microphone');page.configure(bg=BG);page.geometry('650x400')
-  frame=tk.Frame(page,bg=BG,padx=24,pady=24);frame.pack(fill='both',expand=True)
-  actions=tk.Frame(frame,bg=BG);actions.pack(side='bottom',fill='x',pady=(12,0))
-  self.label(frame,'Choose your microphone',24).pack(anchor='w',pady=12)
-  selection=tk.StringVar(value=self.mic.get());ttk.Combobox(frame,textvariable=selection,values=list(self.inputs),state='readonly').pack(fill='x',pady=12)
+  actions=tk.Frame(page,bg=BG,padx=24);actions.pack(side='bottom',fill='x',pady=(6,16))
+  viewport=ScrollPage(page);viewport.pack(fill='both',expand=True);frame=viewport.body
+  wrap_to_width(self.label(frame,'Choose your microphone',24)).pack(fill='x',anchor='w',pady=12)
+  wrap_to_width(self.label(frame,'You’ll join muted and can unmute after connecting.',10,MUTED)).pack(anchor='w',fill='x')
+  selection=tk.StringVar(value=self.mic.get());selector=ttk.Combobox(frame,textvariable=selection,values=list(self.inputs),state='readonly');selector.pack(fill='x',pady=12);viewport.reveal_on_focus(selector)
   def cancel():self.running=False;self.status.set('Connection cancelled.');page.destroy()
   def confirm():
    self.mic.set(selection.get());self.remember_mic();page.destroy();self.start_guest(address,code)
@@ -339,6 +360,7 @@ class App:
  def show_certificate_help(self,problem):
   self.running=False;self.status.set(problem);self.tabs.select(self.settings_page)
   if not self.advanced.winfo_manager():self.advanced_toggle()
+  self.root.after_idle(lambda:self.settings_page.reveal(self.certificate_button))
   self.messages.showerror('Check host certificate',problem)
  def start_guest(self,address,code):
   try:
@@ -367,15 +389,16 @@ class App:
   h=self.host.hub
   if h and h.engine.thread.is_alive() and index<len(h.mixer.snapshot()['devices']):self.mute_device(index);return
   page=Dialog(self.root);page.title('Add microphone');page.configure(bg=BG);page.geometry('640x370')
-  frame=tk.Frame(page,bg=BG,padx=25,pady=25);frame.pack(fill='both',expand=True)
-  self.label(frame,'Add a microphone',24).pack(anchor='w',pady=12)
+  viewport=ScrollPage(page);viewport.pack(fill='both',expand=True);frame=viewport.body
+  wrap_to_width(self.label(frame,'Add a microphone',24)).pack(fill='x',anchor='w',pady=12)
   def local():
    if any(w.thread and w.thread.is_alive() for w in self.local_workers):
     self.messages.showinfo('Microphone already connected','This computer already has a microphone in the room. Use Your Microphone to switch devices.')
     return
    for widget in frame.winfo_children():widget.destroy()
-   self.label(frame,'Microphone from this machine',22).pack(anchor='w',pady=12)
-   selection=tk.StringVar(value=self.mic.get());ttk.Combobox(frame,textvariable=selection,values=list(self.inputs),state='readonly').pack(fill='x',pady=14)
+   viewport.canvas.yview_moveto(0)
+   wrap_to_width(self.label(frame,'Microphone from this machine',22)).pack(fill='x',anchor='w',pady=12)
+   selection=tk.StringVar(value=self.mic.get());selector=ttk.Combobox(frame,textvariable=selection,values=list(self.inputs),state='readonly');selector.pack(fill='x',pady=14)
    def connect_local():
     h=self.host.hub
     if not page.winfo_exists():return
@@ -386,22 +409,29 @@ class App:
      w.start('http://localhost:8787',h.code,self.name.get(),self.inputs[selection.get()]);self.local_workers.append(w)
      self.mic.set(selection.get());self.remember_mic();self.local_enabled=True;self.mic_panel.pack(fill='x',before=self.big);page.destroy()
     except Exception as e:self.messages.showerror('Microphone',str(e),parent=page)
-   self.button(frame,'START',lambda:self.ensure_host(connect_local)).pack(fill='x',pady=15)
+   start=self.button(frame,'START',lambda:self.ensure_host(connect_local));start.pack(fill='x',pady=15)
+   viewport.reveal_on_focus(selector,start);selector.focus_set()
   def display_remote():
    h=self.host.hub
    if not page.winfo_exists():return
    for widget in frame.winfo_children():widget.destroy()
-   self.label(frame,'Invite another machine',22).pack(anchor='w',pady=12)
+   viewport.canvas.yview_moveto(0)
+   wrap_to_width(self.label(frame,'Invite another machine',22)).pack(fill='x',anchor='w',pady=12)
    def copy(value):self.root.clipboard_clear();self.root.clipboard_append(value)
    row=tk.Frame(frame,bg=BG);row.pack(fill='x');self.label(row,h.code,30,GREEN).pack(side='left');copy_code=self.button(row,'',lambda:copy(h.code));copy_code.configure(image=self.copy_image,padx=7,pady=5);copy_code.pack(side='right')
    link=f"http://{h.addresses[0] if h.addresses else '127.0.0.1'}:8787/setup#code={h.code}&tls=8788"
    link_row=tk.Frame(frame,bg=BG);link_row.pack(fill='x',pady=15)
    copy_link=self.button(link_row,'',lambda:copy(link));copy_link.configure(image=self.copy_image,padx=7,pady=5);copy_link.pack(side='right')
-   link_text=self.label(link_row,link,14,GREEN);link_text.configure(wraplength=480,justify='left');link_text.pack(side='left',fill='x',expand=True)
+   link_text=self.label(link_row,link,14,GREEN);wrap_to_width(link_text);link_text.pack(side='left',fill='x',expand=True)
    self.attach_tooltip(copy_link,'Copy invite link');self.attach_tooltip(copy_code,'Copy room code')
-   self.label(frame,'First connection: select this host’s certificate in guest settings.',10,MUTED).pack(anchor='w',pady=12)
-  self.button(frame,'Microphone from this machine',local).pack(fill='x',pady=9)
-  self.button(frame,'Microphone from another machine',lambda:self.ensure_host(display_remote)).pack(fill='x',pady=9)
+   page.geometry('640x500')
+   share_help=self.label(frame,'Guests join in the Veyra Windows app without an account. Share the six-digit code for the same local network, or the invite link if their device can reach this host.',10,MUTED)
+   wrap_to_width(share_help).pack(anchor='w',fill='x',pady=(0,8))
+   certificate_help=self.label(frame,'Send your public .crt separately through a channel the guest already trusts. Use Export certificate in Settings → Advanced audio & connection. Guests select that file in the same section before connecting.',10,MUTED)
+   wrap_to_width(certificate_help).pack(anchor='w',fill='x');viewport.reveal_on_focus(copy_code,copy_link)
+  this_machine=self.button(frame,'Microphone from this machine',local);this_machine.pack(fill='x',pady=9)
+  another_machine=self.button(frame,'Microphone from another machine',lambda:self.ensure_host(display_remote));another_machine.pack(fill='x',pady=9)
+  viewport.reveal_on_focus(this_machine,another_machine)
  def close(self):
   if self.close_tray.get():self.root.withdraw()
   else:self.quit()
@@ -486,7 +516,7 @@ class App:
        address,code=self.switch_target;self.switch_target=None;self.start_guest(address,code)
       else:self.running=False;self.session_connected=False;self.room_tools.reset();self.mute_button.pack_forget();self.leave_button.pack_forget();self.mic_panel.pack_forget();self.host_panel.pack_forget()
     elif k=='meter':
-     self.session_connected=True;self.guest_id=v.get('id');self.reported_muted=bool(v.get('muted'));self.leave_button.pack(anchor='e');self.room_devices=v.get('devices',[]);
+     self.session_connected=True;self.mute_button.pack(side='left');self.guest_id=v.get('id');self.reported_muted=bool(v.get('muted'));self.leave_button.pack(side='right');self.room_devices=v.get('devices',[]);
      if not self.join_prompted:self.root.after(1,self.welcome_room)
      self.host_panel.pack(fill='x',after=self.guest);self.mic_panel.pack(fill='x',before=self.big)
      self.mute_button.configure(image=self.mic_images[int(bool(v.get('muted') or self.worker.muted))]);self.meter['value']=max(0,(v['level_db']+65)/65*100)
@@ -533,7 +563,7 @@ class App:
   try:
    invite,_,_=parse_invite(value)
    if self.running:self.messages.showinfo('Room invite','Leave or stop your current room before opening another invite.');return
-   self.role.set('Guest');self.change_role();self.tabs.select(self.dash);self.invite.set(invite);self.toggle()
+   self.role.set('Guest');self.change_role();self.tabs.select(self.dashboard_page);self.invite.set(invite);self.toggle()
   except Exception as e:self.messages.showerror('Invalid invite',str(e))
  def run(self):self.root.mainloop()
 if __name__=='__main__':

@@ -3,7 +3,7 @@ import tkinter as tk
 import math,time,os
 from tkinter import filedialog
 from pathlib import Path
-from .matrix_theme import BG,PANEL,TEXT,MUTED,GREEN
+from .matrix_theme import BG,PANEL,TEXT,MUTED,GREEN,ScrollPage,wrap_to_width
 
 class Dialog(tk.Frame):
  def __init__(self,root,title='',width=660,height=420):
@@ -13,13 +13,13 @@ class Dialog(tk.Frame):
   self.surface=tk.Frame(self.shell,bg=PANEL);self.surface.pack(fill='both',expand=True,padx=2,pady=2)
   self.hovered=False;self.hover_job=None
   header=tk.Frame(self.surface,bg=PANEL,padx=18,pady=12);header.pack(fill='x')
-  self.caption=tk.Label(header,text=title,bg=PANEL,fg=GREEN,font=('Consolas',11,'bold'));self.caption.pack(side='left')
+  self.caption=tk.Label(header,text=title,bg=PANEL,fg=GREEN,font=('Consolas',11,'bold'))
   self.close_button=tk.Button(header,text='×',command=self.close,bg=PANEL,fg=TEXT,activebackground='#244d31',activeforeground='white',relief='flat',font=('Segoe UI',15),cursor='hand2')
   self.close_button.own_glow=True
   self.close_button.configure(activebackground='#a52b3e',activeforeground='#ffffff',padx=5,pady=1)
   self.close_button.bind('<Enter>',lambda e:self.close_hover(True))
   self.close_button.bind('<Leave>',lambda e:self.close_hover(False))
-  self.close_button.pack(side='right')
+  self.close_button.pack(side='right');self.caption.pack(side='left',fill='x',expand=True)
   super().__init__(self.surface,bg=BG);self.pack(fill='both',expand=True,padx=1,pady=(0,1))
   self.w,self.h=width,height
   self.binding=root.bind('<Configure>',self.resize,add='+');self.resize();self.backdrop.grab_set();self.focus_set()
@@ -69,8 +69,9 @@ class Messages:
  def __init__(self,root):self.root=root
  def show(self,title,text,question=False,**kwargs):
   dialog=Dialog(self.root,title,640,kwargs.get('height',340));result=[False]
-  tk.Label(dialog,text=text,bg=BG,fg=TEXT,font=('Segoe UI',12),wraplength=560,justify='left').pack(fill='both',expand=True,padx=26,pady=20)
-  row=tk.Frame(dialog,bg=BG);row.pack(fill='x',padx=24,pady=20)
+  row=tk.Frame(dialog,bg=BG);row.pack(side='bottom',fill='x',padx=24,pady=12)
+  viewport=ScrollPage(dialog);viewport.pack(fill='both',expand=True)
+  wrap_to_width(tk.Label(viewport.body,text=text,bg=BG,fg=TEXT,font=('Segoe UI',12),anchor='w')).pack(fill='x')
   def done(value):result[0]=value;dialog.destroy()
   for label,value in ([('Yes',True),('No',False)] if question else [('OK',True)]):
    tk.Button(row,text=label,command=lambda v=value:done(v),bg=PANEL,fg=GREEN,activebackground='#245534',activeforeground='white',relief='flat',padx=25,pady=10,font=('Segoe UI',11)).pack(side='right',padx=6)

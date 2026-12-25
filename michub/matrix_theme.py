@@ -64,15 +64,56 @@ def animate_navigation(app,phase):
   active=i==selected
   button.configure(bg=fill if active else BG,activebackground=fill if active else '#142d1d',fg=GREEN if active else MUTED,activeforeground=GREEN if active else TEXT,highlightbackground=edge if active else BG,highlightcolor=edge if active else BG)
 
+def wrap_to_width(widget, initial=360):
+ widget.configure(wraplength=initial,justify='left')
+ def resize(event):
+  width=max(1,event.width-4)
+  if int(widget.cget('wraplength'))!=width:widget.configure(wraplength=width)
+ widget.bind('<Configure>',resize,add='+')
+ return widget
+
+
+def scroll_page_wheel(event):
+ widget=event.widget
+ while widget is not None:
+  if isinstance(widget,ScrollPage):
+   if event.delta and widget.winfo_ismapped():
+    # Keep signed fractions local to this viewport so reversing cancels them.
+    total=widget.wheel_remainder+event.delta
+    steps,remainder=divmod(abs(total),120)
+    direction=-1 if total<0 else 1
+    widget.wheel_remainder=direction*remainder
+    if steps:widget.canvas.yview_scroll(-direction*steps,'units')
+    return 'break'
+   return
+  widget=getattr(widget,'master',None)
+
+
 class ScrollPage(ttk.Frame):
- def __init__(self,parent):
+ def __init__(self,parent,*,padding=24):
   super().__init__(parent)
-  canvas=tk.Canvas(self,bg=BG,highlightthickness=0,bd=0)
+  self.wheel_remainder=0
+  canvas=self.canvas=tk.Canvas(self,bg=BG,highlightthickness=0,bd=0,width=1,height=1)
   bar=ttk.Scrollbar(self,orient='vertical',command=canvas.yview)
   bar.pack(side='right',fill='y');canvas.pack(side='left',fill='both',expand=True);canvas.configure(yscrollcommand=bar.set)
-  self.body=tk.Frame(canvas,bg=BG,padx=24,pady=24);window=canvas.create_window((0,0),window=self.body,anchor='nw')
+  self.body=tk.Frame(canvas,bg=BG,padx=padding,pady=padding);window=canvas.create_window((0,0),window=self.body,anchor='nw')
   self.body.bind('<Configure>',lambda e:canvas.configure(scrollregion=canvas.bbox('all')))
   canvas.bind('<Configure>',lambda e:canvas.itemconfigure(window,width=e.width))
-  def wheel(e):
-   if self.winfo_ismapped():canvas.yview_scroll(-int(e.delta/120),'units')
-  self.bind_all('<MouseWheel>',wheel,add='+')
+  # Tk does not bubble through child frames. Its toplevel bind tag sees events
+  # from descendants, including widgets created later inside modal pages.
+  top=self.winfo_toplevel()
+  if not getattr(top,'veyra_scroll_bound',False):
+   top.bind('<MouseWheel>',scroll_page_wheel,add='+')
+   top.veyra_scroll_bound=True
+ def reveal(self,widget):
+  if not widget.winfo_ismapped():return
+  canvas=self.canvas
+  height=canvas.winfo_height()
+  top=widget.winfo_rooty()-canvas.winfo_rooty()
+  bottom=top+widget.winfo_height()
+  if top<0 or bottom>height:
+   delta=top if top<0 or widget.winfo_height()>height else bottom-height
+   canvas.yview_moveto((canvas.canvasy(0)+delta)/max(1,self.body.winfo_height()))
+ def reveal_on_focus(self,*widgets,region=None):
+  for widget in widgets:
+   widget.bind('<FocusIn>',lambda e:self.reveal(region if region is not None else e.widget),add='+')

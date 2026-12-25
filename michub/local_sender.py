@@ -3,6 +3,7 @@ import threading,time,secrets,sys,ctypes
 import numpy as np
 from .audio import RATE,BLOCK,db
 from .machine_identity import machine_identity
+from .noise_filter import suppress_clicks
 
 class LocalSender:
  def __init__(self,hub,notify):
@@ -53,7 +54,9 @@ class LocalSender:
      if m.direct_mode():
       output=samples*(10**(d.gain_db/20)) if d.gain_db else samples
       if d.muted or m.master_muted:output=np.zeros_like(samples)
-      else:output=np.clip(output,-.98,.98)
+      else:
+       if d.suppress_noise:output=suppress_clicks(output)
+       output=np.clip(output,-.98,.98)
       d.level_db=db(samples);m.output_db=db(output);m.active=None if d.muted or m.master_muted else d.id
       m.output_source=m.active if m.output_db>-90 else None
       self.hub.output.feed(output)

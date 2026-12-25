@@ -9,6 +9,7 @@ import math
 import threading
 import time
 import numpy as np
+from .noise_filter import suppress_clicks
 
 RATE = 48000
 BLOCK = 960
@@ -29,6 +30,7 @@ class Device:
     gain_db: float = 0.0
     host_muted: bool = False
     self_muted: bool = False
+    suppress_noise: bool = False
 
     @property
     def muted(self):
@@ -137,6 +139,19 @@ class Mixer:
                     self.active = None
                 self.challenger = None
 
+    def local_noise_filter(self, device_id):
+        with self.lock:
+            device = self.devices.get(device_id)
+            if device is not None and device.local:
+                return device.suppress_noise
+            return None
+
+    def toggle_local_noise_filter(self, device_id):
+        with self.lock:
+            device = self.devices.get(device_id)
+            if device is not None and device.local:
+                device.suppress_noise = not device.suppress_noise
+
     def direct_mode(self):
         return len(self.devices)==1 and next(iter(self.devices.values())).local and self.pinned in (None,next(iter(self.devices)))
 
@@ -183,6 +198,10 @@ class Mixer:
                 self.switches += 1
                 self.fade_remaining = 240  # 5 ms de-click, never sum microphones
             output = blocks.get(self.active, np.zeros(BLOCK, dtype=np.float32)).copy()
+            if self.active in blocks:
+                device = self.devices[self.active]
+                if device.local and device.suppress_noise and not self.master_muted:
+                    output = suppress_clicks(output)
             silent = not np.any(output)
             if silent != self.was_silent:
                 self.fade_remaining = 240

@@ -118,6 +118,15 @@ class RoomTools:
 
                          command=lambda: self.toggle_caption(key, name))
 
+        hub = self.app.host.hub
+        if self.app.role.get() == 'Host' and hub is not None:
+            enabled = hub.mixer.local_noise_filter(key)
+            if enabled is not None:
+                action = 'Disable' if enabled else 'Enable'
+                menu.add_separator()
+                menu.add_command(label=f'{action} noise filter (this computer only)',
+                                 command=lambda: hub.mixer.toggle_local_noise_filter(key))
+
         menu.tk_popup(event.x_root, event.y_root)
 
 
